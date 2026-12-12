@@ -1,0 +1,156 @@
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+
+from media_tagger.core import paths
+from media_tagger.core.media import scan
+from media_tagger.core.taglog import Annotation
+from media_tagger.core.tagset import TagSet, TagSetError
+from media_tagger.core.workspace import DATA_DIR_NAME, LOG_FILE, TAGSET_FILE, Workspace
+
+
+@pytest.fixture
+def folder(tmp_path: Path) -> Path:
+    root = tmp_path / "media"
+    root.mkdir()
+    for name in ("a.jpg", "b.jpg", "c.mp4"):
+        (root / name).write_bytes(b"x")
+    return root
+
+
+def _tagset() -> TagSet:
+    tagset = TagSet("Test")
+    tagset.add("Night")
+    tagset.add("Rain")
+    return tagset
+
+
+def _open(root: Path, tagset: TagSet | None = None) -> Workspace:
+    return Workspace.open(root, scan(root), tagset)
+
+
+def test_opening_and_reading_writes_nothing(folder: Path) -> None:
+    workspace = _open(folder, _tagset())
+    workspace.annotation("a.jpg")
+    workspace.counts()
+    workspace.tag_counts()
+    assert workspace.data_dir is None
+    assert not (folder / DATA_DIR_NAME).exists()
+
+
+def test_the_first_change_creates_the_data_folder_and_survives_reopening(folder: Path) -> None:
+    workspace = _open(folder, _tagset())
+    workspace.toggle_tag(["a.jpg"], "night")
+    assert workspace.data_dir == folder.resolve() / DATA_DIR_NAME
+    assert (workspace.data_dir / TAGSET_FILE).is_file()
+    assert (workspace.data_dir / LOG_FILE).is_file()
+    again = _open(folder)
+    assert again.annotation("a.jpg").tags == {"night"}
+    assert again.tagset.ids() == ["night", "rain"]
+
+
+def test_toggle_adds_to_all_unless_all_already_have_it(folder: Path) -> None:
+    workspace = _open(folder, _tagset())
+    workspace.toggle_tag(["a.jpg"], "night")
+    workspace.toggle_tag(["a.jpg", "b.jpg"], "night")
+    assert {"night"} == workspace.annotation("a.jpg").tags == workspace.annotation("b.jpg").tags
+    workspace.toggle_tag(["a.jpg", "b.jpg"], "night")
+    assert not workspace.annotation("a.jpg").tags
+    assert not workspace.annotation("b.jpg").tags
+
+
+def test_a_no_op_returns_none_and_writes_nothing(folder: Path) -> None:
+    workspace = _open(folder, _tagset())
+    assert workspace.clear_tags(["a.jpg"]) is None
+    assert workspace.data_dir is None
+
+
+def test_reviewed_is_independent_of_tags(folder: Path) -> None:
+    workspace = _open(folder, _tagset())
+    workspace.set_reviewed(["c.mp4"], True)
+    assert workspace.annotation("c.mp4") == Annotation(frozenset(), True)
+    assert workspace.counts() == (0, 1)
+
+
+def test_undo_and_redo_append_rather_than_rewrite(folder: Path) -> None:
+    workspace = _open(folder, _tagset())
+    workspace.toggle_tag(["a.jpg", "b.jpg"], "rain")
+    assert workspace.data_dir is not None
+    log = workspace.data_dir / LOG_FILE
+    lines = len(log.read_text(encoding="utf-8").splitlines())
+
+    undone = workspace.undo()
+    assert undone is not None
+    assert set(undone.paths) == {"a.jpg", "b.jpg"}
+    assert not workspace.annotation("a.jpg").tags
+    assert len(log.read_text(encoding="utf-8").splitlines()) == lines + 2
+    assert not _open(folder).annotation("a.jpg").tags
+
+    workspace.redo()
+    assert _open(folder).annotation("b.jpg").tags == {"rain"}
+    assert not workspace.can_redo
+
+
+def test_a_new_edit_clears_redo(folder: Path) -> None:
+    workspace = _open(folder, _tagset())
+    workspace.toggle_tag(["a.jpg"], "rain")
+    workspace.undo()
+    workspace.toggle_tag(["b.jpg"], "night")
+    assert workspace.can_undo
+    assert not workspace.can_redo
+
+
+def test_a_read_only_folder_falls_back_to_the_data_dir(folder: Path) -> None:
+    if os.geteuid() == 0:
+        pytest.skip("root ignores directory permissions")
+    folder.chmod(0o555)
+    try:
+        workspace = _open(folder, _tagset())
+        workspace.toggle_tag(["a.jpg"], "night")
+        assert workspace.data_dir is not None
+        assert workspace.uses_fallback
+        assert workspace.data_dir.is_relative_to(paths.data_dir())
+        root_note = (workspace.data_dir / "root.txt").read_text(encoding="utf-8")
+        assert root_note.strip() == str(folder.resolve())
+        assert _open(folder).annotation("a.jpg").tags == {"night"}
+    finally:
+        folder.chmod(0o755)
+
+
+def test_deleting_a_tag_strips_it_everywhere_and_clears_undo(folder: Path) -> None:
+    workspace = _open(folder, _tagset())
+    workspace.toggle_tag(["a.jpg", "b.jpg"], "night")
+    workspace.toggle_tag(["a.jpg"], "rain")
+    trimmed = workspace.tagset.copy()
+    trimmed.remove("night")
+
+    change = workspace.update_tagset(trimmed)
+
+    assert change is not None
+    assert set(change.paths) == {"a.jpg", "b.jpg"}
+    assert workspace.annotation("a.jpg").tags == {"rain"}
+    assert workspace.annotation("b.jpg") == Annotation()
+    assert not workspace.can_undo
+    reopened = _open(folder)
+    assert reopened.tagset.ids() == ["rain"]
+    assert reopened.annotation("a.jpg").tags == {"rain"}
+
+
+def test_an_unreadable_tag_set_file_is_an_error_not_a_guess(folder: Path) -> None:
+    data = folder / DATA_DIR_NAME
+    data.mkdir()
+    (data / TAGSET_FILE).write_text("{", encoding="utf-8")
+    with pytest.raises(TagSetError):
+        _open(folder)
+
+
+def test_tags_of_files_that_are_gone_are_kept_but_not_counted(folder: Path) -> None:
+    workspace = _open(folder, _tagset())
+    workspace.toggle_tag(["a.jpg", "b.jpg"], "night")
+    (folder / "a.jpg").unlink()
+    again = _open(folder)
+    assert again.counts() == (1, 0)
+    assert again.tag_counts()["night"] == 1
