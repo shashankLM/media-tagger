@@ -1,0 +1,65 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "media-tagger"
+version = "0.1.0"
+description = "Tag images and videos at the file level from the keyboard; also a plain viewer."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    # The meta package rather than PySide6-Essentials: QtMultimedia lives in Addons, and
+    # conda-forge's pyside6 registers itself under this name, so pip treats a conda env as
+    # satisfied instead of installing a second Qt beside it.
+    "PySide6>=6.6",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pytest-qt>=4.4", "ruff>=0.6"]
+package = ["pyinstaller>=6.5"]
+
+[project.scripts]
+media-tagger = "media_tagger.app:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+media_tagger = ["resources/*"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+# BLE is selected deliberately: a bare `except Exception` should need a reason, given
+# inline next to a `# noqa: BLE001`.
+select = ["E", "F", "W", "I", "UP", "B", "C4", "SIM", "RET", "ARG", "PTH", "RUF", "BLE"]
+ignore = [
+    "E501",    # long lines: a formatter concern, not a correctness one
+    "B008",    # Qt APIs legitimately take calls in argument defaults
+    "ARG002",  # Qt event handlers must keep their signature even when unused
+    "ARG005",  # `lambda checked, x=x:` — Qt passes the arg; the default binds x
+    "RUF001",  # ·, ×, … and friends are intentional in user-facing text
+    "RUF002",
+    "RUF003",
+    "RUF012",  # Qt class attributes are not ClassVar-annotated
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["ARG001", "ARG002", "B011", "BLE001", "SIM117"]
+# Durable writes need the low-level os API that pathlib does not expose.
+"src/media_tagger/core/atomic.py" = ["PTH123"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# So a bare `pytest` works from the repo root without an editable install.
+pythonpath = ["src"]
+addopts = "-ra --strict-markers"
+# py311 also has PyQt6; without this pytest-qt may pick it and mix two bindings.
+qt_api = "pyside6"
+markers = [
+    "gui: needs a QApplication",
+    "video: decodes a real clip; skipped when ffmpeg is missing",
+]
