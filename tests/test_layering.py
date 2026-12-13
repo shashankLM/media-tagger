@@ -15,7 +15,13 @@ import pytest
 PACKAGE = Path(__file__).resolve().parents[1] / "src" / "media_tagger"
 QT_ROOTS = {"PySide6", "shiboken6"}
 
-QT_FREE = sorted((PACKAGE / "core").rglob("*.py"))
+QT_FREE = sorted(
+    [
+        *(PACKAGE / "core").rglob("*.py"),
+        PACKAGE / "media" / "ffmpeg.py",
+        PACKAGE / "media" / "lru.py",
+    ]
+)
 
 
 def _qt_imports(path: Path) -> Iterator[str]:
@@ -32,8 +38,9 @@ def _qt_imports(path: Path) -> Iterator[str]:
                 yield f"line {node.lineno}: {name}"
 
 
-def test_the_qt_free_set_is_not_empty() -> None:
-    assert QT_FREE, f"no modules found under {PACKAGE / 'core'}; the path is wrong"
+def test_every_listed_module_exists() -> None:
+    assert len(QT_FREE) > 2, f"no modules found under {PACKAGE / 'core'}; the path is wrong"
+    assert [path for path in QT_FREE if not path.is_file()] == []
 
 
 @pytest.mark.parametrize("path", QT_FREE, ids=lambda p: str(p.relative_to(PACKAGE)))
