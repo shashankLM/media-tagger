@@ -20,6 +20,9 @@ QT_FREE = sorted(
         *(PACKAGE / "core").rglob("*.py"),
         PACKAGE / "media" / "ffmpeg.py",
         PACKAGE / "media" / "lru.py",
+        PACKAGE / "theme" / "appearance.py",
+        PACKAGE / "theme" / "palettes.py",
+        PACKAGE / "theme" / "qss.py",
     ]
 )
 
