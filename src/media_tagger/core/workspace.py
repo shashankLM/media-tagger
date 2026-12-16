@@ -11,6 +11,9 @@ the folder it belongs to. If both exist, the one beside the media wins.
 
 **Write, then remember.** Every edit is appended to the log before the in-memory state
 changes, so a failed write (a full disk) leaves memory agreeing with what is on disk.
+
+**Counts are kept, not recounted.** The window shows per-tag and progress counts after
+every key press; recounting 100 000 files each time would make held keys stutter.
 """
 
 from __future__ import annotations
@@ -84,6 +87,10 @@ class Workspace:
         self.skipped_lines = skipped_lines
         self._annotations = annotations
         self._by_rel = {item.rel: item for item in self.items}
+        self._tag_counts: Counter[str] = Counter()
+        self._tagged = self._reviewed = 0
+        for item in self.items:
+            self._count(self.annotation(item.rel), 1)
         self._data_dir = data_dir
         self._log = TagLog(data_dir / LOG_FILE) if data_dir is not None else None
         self._undo: list[Change] = []
@@ -125,18 +132,11 @@ class Workspace:
 
     def counts(self) -> tuple[int, int]:
         """(tagged, reviewed) among the files in this workspace."""
-        tagged = reviewed = 0
-        for item in self.items:
-            annotation = self.annotation(item.rel)
-            tagged += bool(annotation.tags)
-            reviewed += annotation.reviewed
-        return tagged, reviewed
+        return self._tagged, self._reviewed
 
     def tag_counts(self) -> Counter[str]:
-        counts: Counter[str] = Counter()
-        for item in self.items:
-            counts.update(self.annotation(item.rel).tags)
-        return counts
+        """Files per tag among the files in this workspace; tags on no file are left out."""
+        return +self._tag_counts
 
     def toggle_tag(self, rels: Sequence[str], tag_id: str) -> Change | None:
         """Add ``tag_id`` to every file in ``rels``, or remove it if they all have it already."""
@@ -214,6 +214,9 @@ class Workspace:
         assert self._log is not None
         self._log.append(changed)
         for rel, annotation in changed.items():
+            if rel in self._by_rel:
+                self._count(before[rel], -1)
+                self._count(annotation, 1)
             if annotation.is_empty:
                 self._annotations.pop(rel, None)
             else:
@@ -224,6 +227,11 @@ class Workspace:
             del self._undo[:-UNDO_LIMIT]
             self._redo.clear()
         return change
+
+    def _count(self, annotation: Annotation, sign: int) -> None:
+        self._tag_counts.update(dict.fromkeys(annotation.tags, sign))
+        self._tagged += sign * bool(annotation.tags)
+        self._reviewed += sign * annotation.reviewed
 
     def _ensure_data_dir(self) -> Path:
         if self._data_dir is None:

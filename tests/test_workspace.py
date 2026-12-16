@@ -154,3 +154,23 @@ def test_tags_of_files_that_are_gone_are_kept_but_not_counted(folder: Path) -> N
     again = _open(folder)
     assert again.counts() == (1, 0)
     assert again.tag_counts()["night"] == 1
+
+
+def test_counts_follow_edits_undo_and_tag_deletion(folder: Path) -> None:
+    workspace = _open(folder, _tagset())
+    workspace.toggle_tag(["a.jpg", "b.jpg"], "night")
+    workspace.toggle_tag(["a.jpg"], "rain")
+    workspace.set_reviewed(["b.jpg"], True)
+    assert workspace.counts() == (2, 1)
+    assert workspace.tag_counts() == {"night": 2, "rain": 1}
+
+    workspace.undo()
+    workspace.toggle_tag(["a.jpg", "b.jpg"], "night")
+    assert workspace.counts() == (1, 0)
+    assert workspace.tag_counts() == {"rain": 1}
+
+    without_rain = workspace.tagset.copy()
+    without_rain.remove("rain")
+    workspace.update_tagset(without_rain)
+    assert workspace.counts() == (0, 0)
+    assert workspace.tag_counts() == {}
