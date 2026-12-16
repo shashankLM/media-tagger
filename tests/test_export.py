@@ -6,7 +6,13 @@ from pathlib import Path
 
 import pytest
 
-from media_tagger.core.export import NO_TAGS_FOLDER, export_csv, export_json, export_tag_folders
+from media_tagger.core.export import (
+    NO_TAGS_FOLDER,
+    ExportError,
+    export_csv,
+    export_json,
+    export_tag_folders,
+)
 from media_tagger.core.media import scan
 from media_tagger.core.tagset import TagSet
 from media_tagger.core.workspace import Workspace
@@ -84,3 +90,10 @@ def test_tag_folders_hold_a_symlink_per_tag(workspace: Workspace, tmp_path: Path
     assert link.resolve() == (workspace.root / "a.jpg").resolve()
     assert (out / NO_TAGS_FOLDER / "c.png").is_symlink()
     assert export_tag_folders(workspace, out) == 3
+
+
+def test_tag_folders_refuse_a_folder_inside_the_workspace(workspace: Workspace) -> None:
+    for inside in (workspace.root, workspace.root / "by tag"):
+        with pytest.raises(ExportError):
+            export_tag_folders(workspace, inside)
+    assert not (workspace.root / "by tag").exists()

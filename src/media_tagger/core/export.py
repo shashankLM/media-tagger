@@ -19,6 +19,12 @@ from media_tagger.core.media import MediaItem
 from media_tagger.core.workspace import Workspace
 
 NO_TAGS_FOLDER = "_no tags"
+
+
+class ExportError(ValueError):
+    """An export that would harm the workspace it exports."""
+
+
 _UNSAFE_IN_NAME = re.compile(r"[/\\\x00]+")
 
 
@@ -88,7 +94,16 @@ def export_tag_folders(workspace: Workspace, out_dir: Path) -> int:
     ``_no tags``. Relative paths are kept, so equal names from different folders cannot
     collide. Returns the number of links made; existing links are replaced, but a real file
     in the way is left alone.
+
+    Raises ``ExportError`` for a folder inside the workspace: its links would be scanned as
+    more media the next time the folder is opened.
     """
+    target = out_dir.resolve()
+    if target == workspace.root or workspace.root in target.parents:
+        raise ExportError(
+            "Choose a folder outside the media folder, or the links would be "
+            "listed as more files the next time it is opened."
+        )
     made = 0
     for row in rows(workspace):
         folders = row.tags or ([NO_TAGS_FOLDER] if row.reviewed else [])
