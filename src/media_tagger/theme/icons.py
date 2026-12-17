@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
+from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import (
@@ -177,6 +178,12 @@ def _check(p: QPainter, c: QColor) -> None:
     p.drawPolyline(QPolygonF([QPointF(13, 34), QPointF(27, 47), QPointF(51, 19)]))
 
 
+def _chevron(p: QPainter, c: QColor, up: bool) -> None:
+    _pen(p, c, 7)
+    outer, tip = (42, 22) if up else (22, 42)
+    p.drawPolyline(QPolygonF([QPointF(14, outer), QPointF(32, tip), QPointF(50, outer)]))
+
+
 def _reviewed(p: QPainter, c: QColor) -> None:
     _pen(p, c, 4.5)
     p.drawEllipse(QRectF(8, 8, 48, 48))
@@ -309,6 +316,8 @@ _DRAW: dict[str, Draw] = {
     "edit": _edit,
     "lock": _lock,
     "check": _check,
+    "chevron-down": lambda p, c: _chevron(p, c, up=False),
+    "chevron-up": lambda p, c: _chevron(p, c, up=True),
     "reviewed": _reviewed,
     "image": _image,
     "broken": _broken,
@@ -364,6 +373,21 @@ def icon(name: str, color: QColor | str, size: int, disabled: QColor | str | Non
         cached.addPixmap(pixmap(name, dim, size, ratio), QIcon.Mode.Disabled)
         _cache[key] = cached
     return cached
+
+
+def glyph_file(name: str, color: QColor | str, size: int, folder: Path) -> Path:
+    """``name`` saved as ``.png`` and ``@2x.png`` in ``folder``, for style sheet rules.
+
+    Style sheets take arrows only as image files. Files are named by glyph, colour and size,
+    so one written for an earlier run or theme is simply reused.
+    """
+    hex_color = QColor(color).name(QColor.NameFormat.HexRgb).lstrip("#")
+    path = folder / f"{name}-{hex_color}-{size}.png"
+    if not path.is_file():
+        folder.mkdir(parents=True, exist_ok=True)
+        pixmap(name, color, size, 2.0).save(str(path.with_name(f"{path.stem}@2x.png")), "PNG")
+        pixmap(name, color, size, 1.0).save(str(path), "PNG")
+    return path
 
 
 def clear_cache() -> None:

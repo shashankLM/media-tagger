@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 from PySide6.QtGui import QImage
@@ -50,7 +51,9 @@ def test_metrics_follow_zoom_and_density() -> None:
 @pytest.mark.parametrize("key", sorted(FAMILIES))
 def test_every_style_sheet_is_fully_filled_in(key: str) -> None:
     for dark in (True, False):
-        sheet = stylesheet(family(key).variant(dark), Metrics.of(Appearance()))
+        sheet = stylesheet(
+            family(key).variant(dark), Metrics.of(Appearance()), arrow_down="d", arrow_up="u"
+        )
         assert "$" not in sheet
 
 
@@ -126,6 +129,16 @@ def test_every_icon_draws_something(qapp: QApplication, name: str) -> None:
     icon = icons.icon(name, "#ff0000", 24)
     assert not icon.isNull()
     assert icons.icon(name, "#ff0000", 24) is icon
+
+
+@pytest.mark.gui
+def test_glyph_files_are_written_once_at_both_densities(qapp: QApplication, tmp_path: Path) -> None:
+    path = icons.glyph_file("chevron-down", "#336699", 10, tmp_path)
+    assert QImage(str(path)).width() == 10
+    assert QImage(str(path.with_name(f"{path.stem}@2x.png"))).width() == 20
+    written = path.stat().st_mtime_ns
+    assert icons.glyph_file("chevron-down", "#336699", 10, tmp_path) == path
+    assert path.stat().st_mtime_ns == written
 
 
 @pytest.mark.gui

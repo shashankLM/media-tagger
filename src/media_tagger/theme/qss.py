@@ -73,7 +73,28 @@ QLineEdit, QPlainTextEdit, QTextEdit, QSpinBox, QDoubleSpinBox, QComboBox, QKeyS
 }
 QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QSpinBox:focus,
 QDoubleSpinBox:focus, QComboBox:focus, QKeySequenceEdit:focus { border-color: $accent; }
-QComboBox::drop-down { border: none; width: ${arrow}px; }
+QSpinBox, QDoubleSpinBox { padding-right: ${arrow}px; }
+QComboBox::drop-down {
+    subcontrol-origin: padding; subcontrol-position: center right; border: none; width: ${arrow}px;
+}
+QComboBox::down-arrow, QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {
+    image: url("$arrow_down"); width: ${glyph}px; height: ${glyph}px;
+}
+QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {
+    image: url("$arrow_up"); width: ${glyph}px; height: ${glyph}px;
+}
+QSpinBox::up-button, QDoubleSpinBox::up-button {
+    subcontrol-origin: border; subcontrol-position: top right;
+    width: ${arrow}px; border: none; background: transparent;
+}
+QSpinBox::down-button, QDoubleSpinBox::down-button {
+    subcontrol-origin: border; subcontrol-position: bottom right;
+    width: ${arrow}px; border: none; background: transparent;
+}
+QSpinBox::up-button:hover, QSpinBox::down-button:hover,
+QDoubleSpinBox::up-button:hover, QDoubleSpinBox::down-button:hover {
+    background: $selection; border-radius: ${radius_s}px;
+}
 QComboBox QAbstractItemView {
     background: $raised; border: 1px solid $border; outline: 0;
     selection-background-color: $accent; selection-color: $on_accent;
@@ -140,7 +161,8 @@ QProgressBar::chunk { background: $accent; border-radius: ${radius_s}px; }
 """)
 
 
-def stylesheet(palette: Palette, metrics: Metrics) -> str:
+def stylesheet(palette: Palette, metrics: Metrics, *, arrow_down: str, arrow_up: str) -> str:
+    """The style sheet; ``arrow_down`` and ``arrow_up`` are image paths for drop-down arrows."""
     px, pad = metrics.px, metrics.pad
     handle = px(14)
     groove = px(4)
@@ -155,6 +177,9 @@ def stylesheet(palette: Palette, metrics: Metrics) -> str:
         radius_s=px(4),
         control=px(22),
         arrow=px(20),
+        glyph=px(10),
+        arrow_down=arrow_down,
+        arrow_up=arrow_up,
         scrollbar=px(11),
         scroll_radius=px(3),
         scroll_min=px(28),

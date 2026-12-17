@@ -14,6 +14,7 @@ from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QPalette
 from PySide6.QtWidgets import QApplication, QStyleFactory
 
+from media_tagger.core import paths
 from media_tagger.theme import icons
 from media_tagger.theme.appearance import Appearance, Metrics
 from media_tagger.theme.palettes import Palette, family
@@ -108,6 +109,15 @@ class ThemeManager(QObject):
     def toggle_dark(self) -> None:
         self.set_appearance(replace(self.appearance, dark=not self.appearance.dark), immediate=True)
 
+    def _arrows(self, colors: Palette, metrics: Metrics) -> dict[str, str]:
+        folder, size = paths.cache_dir() / "theme", metrics.px(10)
+        try:
+            down = icons.glyph_file("chevron-down", colors.text_dim, size, folder)
+            up = icons.glyph_file("chevron-up", colors.text_dim, size, folder)
+        except OSError:
+            return {"arrow_down": "", "arrow_up": ""}
+        return {"arrow_down": down.as_posix(), "arrow_up": up.as_posix()}
+
     def _apply_pending(self) -> None:
         self._timer.stop()
         if self._pending is not None:
@@ -123,6 +133,6 @@ class ThemeManager(QObject):
         font.setPointSizeF(metrics.pt())
         self._app.setPalette(qpalette(colors))
         self._app.setFont(font)
-        self._app.setStyleSheet(stylesheet(colors, metrics))
+        self._app.setStyleSheet(stylesheet(colors, metrics, **self._arrows(colors, metrics)))
         icons.clear_cache()
         self.changed.emit()
