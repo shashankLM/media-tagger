@@ -126,3 +126,22 @@ def test_every_icon_draws_something(qapp: QApplication, name: str) -> None:
     icon = icons.icon(name, "#ff0000", 24)
     assert not icon.isNull()
     assert icons.icon(name, "#ff0000", 24) is icon
+
+
+@pytest.mark.gui
+def test_immediate_applies_a_change_that_is_waiting(theme: ThemeManager) -> None:
+    theme.set_appearance(replace(theme.appearance, scale=1.2))
+    assert theme.metrics.scale == 1.0
+    theme.set_appearance(replace(theme.appearance, scale=1.2), immediate=True)
+    assert theme.metrics.scale == 1.2
+
+
+@pytest.mark.gui
+def test_changing_back_within_the_pause_cancels_the_change(
+    qtbot: QtBot, theme: ThemeManager
+) -> None:
+    theme.set_appearance(replace(theme.appearance, scale=1.2))
+    theme.set_appearance(replace(theme.appearance, scale=1.0))
+    assert theme.appearance.scale == 1.0
+    with qtbot.assertNotEmitted(theme.changed, wait=150):
+        pass

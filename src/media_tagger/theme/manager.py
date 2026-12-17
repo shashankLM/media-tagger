@@ -87,8 +87,11 @@ class ThemeManager(QObject):
         return Metrics.of(self._appearance)
 
     def set_appearance(self, appearance: Appearance, *, immediate: bool = False) -> None:
+        """Change the look after a short pause that absorbs bursts, or now if ``immediate``."""
         appearance = appearance.normalized()
-        if appearance == self.appearance:
+        if appearance == self._appearance:
+            self._pending = None
+            self._timer.stop()
             return
         self._pending = appearance
         if immediate:
