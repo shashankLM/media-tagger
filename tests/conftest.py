@@ -10,12 +10,20 @@ directories on every call instead of once at import. ``test_isolation.py`` check
 from __future__ import annotations
 
 import os
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 from clips import make_numbered_clip
+from PySide6.QtCore import QCoreApplication, QEvent
+from PySide6.QtGui import QColor, QFont, QImage, QPalette
+from PySide6.QtWidgets import QApplication
 
+from media_tagger.core.defaults import save_default_tagset
+from media_tagger.core.tagset import TagSet
 from media_tagger.media import ffmpeg
+from media_tagger.theme.appearance import Appearance
+from media_tagger.theme.manager import ThemeManager
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -54,3 +62,42 @@ def numbered_clip(tmp_path_factory: pytest.TempPathFactory) -> Path:
 def open_gop_clip(tmp_path_factory: pytest.TempPathFactory) -> Path:
     out = tmp_path_factory.mktemp("clips") / "open-gop.mp4"
     return make_numbered_clip(_ffmpeg(), out, closed_gop=False)
+
+
+@pytest.fixture
+def theme(qapp: QApplication) -> Iterator[ThemeManager]:
+    """A theme manager, with the application's palette, font and style sheet put back after."""
+    font = QFont(qapp.font())
+    manager = ThemeManager(qapp, Appearance())
+    yield manager
+    # pytest-qt has only scheduled the test's widgets for deletion. Clearing the style sheet
+    # drops Qt's style cache, and a widget that outlives it is cached again under the next
+    # sheet without the hook that removes it when it is deleted: a later repolish then
+    # touches freed memory. So the widgets go first.
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    manager.setParent(None)
+    qapp.setStyleSheet("")
+    qapp.setPalette(QPalette())
+    qapp.setFont(font)
+
+
+@pytest.fixture
+def photos(tmp_path: Path, qapp: QApplication) -> Path:
+    """A folder of six small pictures, p0.png to p5.png."""
+    root = tmp_path / "photos"
+    root.mkdir()
+    for index in range(6):
+        image = QImage(64, 48, QImage.Format.Format_RGB32)
+        image.fill(QColor.fromHsv(index * 50, 180, 220))
+        assert image.save(str(root / f"p{index}.png"))
+    return root
+
+
+@pytest.fixture
+def weather() -> TagSet:
+    """Rain, Night and Fog, saved as the default set that a new window starts from."""
+    tagset = TagSet("Weather")
+    for name in ("Rain", "Night", "Fog"):
+        tagset.add(name)
+    save_default_tagset(tagset)
+    return tagset

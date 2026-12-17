@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-from collections.abc import Iterator
 from dataclasses import replace
 
 import pytest
-from PySide6.QtGui import QFont, QImage, QPalette
+from PySide6.QtGui import QImage
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -55,17 +54,6 @@ def test_every_style_sheet_is_fully_filled_in(key: str) -> None:
         assert "$" not in sheet
 
 
-@pytest.fixture
-def manager(qapp: QApplication) -> Iterator[ThemeManager]:
-    font = QFont(qapp.font())
-    manager = ThemeManager(qapp, Appearance())
-    yield manager
-    manager.setParent(None)
-    qapp.setStyleSheet("")
-    qapp.setPalette(QPalette())
-    qapp.setFont(font)
-
-
 def _sample_window() -> QMainWindow:
     window = QMainWindow()
     window.menuBar().addMenu("File").addAction("Open")
@@ -87,7 +75,7 @@ def _sample_window() -> QMainWindow:
 
 @pytest.mark.gui
 def test_every_variant_applies_without_style_warnings(
-    qtbot: QtBot, qtlog: QtLoggingPlugin, manager: ThemeManager
+    qtbot: QtBot, qtlog: QtLoggingPlugin, theme: ThemeManager
 ) -> None:
     window = _sample_window()
     qtbot.addWidget(window)
@@ -96,33 +84,33 @@ def test_every_variant_applies_without_style_warnings(
         for dark in (True, False):
             for scale in (0.5, 2.5):
                 appearance = Appearance(family=key, dark=dark, scale=scale)
-                manager.set_appearance(appearance, immediate=True)
+                theme.set_appearance(appearance, immediate=True)
                 window.grab()
     assert [r.message for r in qtlog.records if "style" in r.message.lower()] == []
 
 
 @pytest.mark.gui
 def test_zoom_scales_the_application_font_after_a_short_delay(
-    qtbot: QtBot, qapp: QApplication, manager: ThemeManager
+    qtbot: QtBot, qapp: QApplication, theme: ThemeManager
 ) -> None:
     base = qapp.font().pointSizeF()
-    with qtbot.waitSignal(manager.changed):
-        manager.zoom(5)
-        manager.zoom(5)
-    assert manager.appearance.scale == 2.0
+    with qtbot.waitSignal(theme.changed):
+        theme.zoom(5)
+        theme.zoom(5)
+    assert theme.appearance.scale == 2.0
     assert qapp.font().pointSizeF() == pytest.approx(base * 2.0)
-    manager.reset_zoom()
-    assert manager.appearance.scale == 1.0
+    theme.reset_zoom()
+    assert theme.appearance.scale == 1.0
 
 
 @pytest.mark.gui
-def test_toggle_dark_switches_variant_at_once(manager: ThemeManager) -> None:
-    before = manager.palette
-    manager.toggle_dark()
-    assert not manager.appearance.dark
-    assert manager.palette == family(manager.appearance.family).light != before
-    manager.set_appearance(replace(manager.appearance, family="nord"), immediate=True)
-    assert manager.palette == FAMILIES["nord"].light
+def test_toggle_dark_switches_variant_at_once(theme: ThemeManager) -> None:
+    before = theme.palette
+    theme.toggle_dark()
+    assert not theme.appearance.dark
+    assert theme.palette == family(theme.appearance.family).light != before
+    theme.set_appearance(replace(theme.appearance, family="nord"), immediate=True)
+    assert theme.palette == FAMILIES["nord"].light
 
 
 @pytest.mark.gui
