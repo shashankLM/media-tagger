@@ -54,6 +54,10 @@ class ImageLoader(QObject):
     def forget(self, path: str) -> None:
         self._cache.discard(path)
 
+    def clear(self) -> None:
+        """Drop every decoded image, as when files may have changed on disk."""
+        self._cache.clear()
+
     def shutdown(self) -> None:
         self._jobs.shutdown()
 
