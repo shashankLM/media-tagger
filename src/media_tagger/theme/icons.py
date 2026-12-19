@@ -390,6 +390,24 @@ def glyph_file(name: str, color: QColor | str, size: int, folder: Path) -> Path:
     return path
 
 
+def swatch(color: QColor | str, size: int) -> QIcon:
+    """A rounded square of ``color``: a tag's mark in menus and lists."""
+    ratio = _screen_ratio()
+    side = max(1, round(size * ratio))
+    image = QPixmap(side, side)
+    image.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(image)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QColor(color))
+    inset = side * 0.1
+    box = QRectF(inset, inset, side - 2 * inset, side - 2 * inset)
+    painter.drawRoundedRect(box, side * 0.2, side * 0.2)
+    painter.end()
+    image.setDevicePixelRatio(ratio)
+    return QIcon(image)
+
+
 def clear_cache() -> None:
     _cache.clear()
 
