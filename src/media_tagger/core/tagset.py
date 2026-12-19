@@ -30,6 +30,7 @@ PALETTE = (
 
 HOTKEY_DIGITS = "1234567890"
 MAX_HOTKEYS = 2 * len(HOTKEY_DIGITS)
+DEFAULT_SET_NAME = "Tags"
 
 _COLOR = re.compile(r"#[0-9a-fA-F]{6}")
 _NOT_SLUG = re.compile(r"[^a-z0-9]+")
@@ -68,7 +69,7 @@ def _checked_color(color: str) -> str:
 
 @dataclass(slots=True)
 class TagSet:
-    name: str = "Tags"
+    name: str = DEFAULT_SET_NAME
     tags: list[Tag] = field(default_factory=list)
 
     def __iter__(self) -> Iterator[Tag]:

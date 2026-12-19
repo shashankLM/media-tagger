@@ -11,8 +11,9 @@ requires-python = ">=3.11"
 dependencies = [
     # The meta package rather than PySide6-Essentials: QtMultimedia lives in Addons, and
     # conda-forge's pyside6 registers itself under this name, so pip treats a conda env as
-    # satisfied instead of installing a second Qt beside it.
-    "PySide6>=6.6",
+    # satisfied instead of installing a second Qt beside it. 6.10 for
+    # QSortFilterProxyModel.beginFilterChange/endFilterChange(Direction).
+    "PySide6>=6.10",
 ]
 
 [project.optional-dependencies]
