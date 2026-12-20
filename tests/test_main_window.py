@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction
-from PySide6.QtWidgets import QLabel, QMenu, QSplitter
+from PySide6.QtWidgets import QLabel, QMenu, QSplitter, QToolButton
 from pytestqt.qtbot import QtBot
 
 from media_tagger import desktop
@@ -587,3 +587,21 @@ def test_an_empty_folder_says_it_has_no_media_rather_than_no_folder_open(
     _open(qtbot, window, empty)
     assert "No pictures or videos here" in _library_texts(window)
     assert "No folder open" not in _library_texts(window)
+
+
+def _tool_button(window: MainWindow, tooltip_start: str) -> QToolButton:
+    return next(
+        button
+        for button in window.findChildren(QToolButton)
+        if button.toolTip().startswith(tooltip_start)
+    )
+
+
+def test_the_tag_set_pencil_is_disabled_in_a_view_only_window(
+    qtbot: QtBot, window: MainWindow, theme: ThemeManager, photos: Path
+) -> None:
+    _open(qtbot, window, photos)
+    assert _tool_button(window, "Edit tag set").isEnabled()
+    second = _window(qtbot, theme)
+    _open(qtbot, second, photos)
+    assert not _tool_button(second, "Edit tag set").isEnabled()

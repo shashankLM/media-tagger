@@ -322,6 +322,7 @@ class TagPanel(QWidget):
         self.list.set_editable(editable)
         self.add_edit.setEnabled(editable)
         self.reviewed.setEnabled(editable)
+        self._edit.setEnabled(editable)
 
     def set_info(self, rows: list[tuple[str, str]]) -> None:
         while self._info.rowCount():
