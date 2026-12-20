@@ -28,7 +28,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QProcess, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QAction,
     QActionGroup,
@@ -84,6 +84,7 @@ from media_tagger.ui.tag_panel import TagPanel, TagRow
 from media_tagger.ui.tagset_editor import TagSetEditor
 from media_tagger.ui.text import plural
 from media_tagger.ui.transport import SPEEDS, Transport, format_time, speed_label
+from media_tagger.ui.update_dialog import UpdateDialog
 
 PREFETCH_AHEAD = 3
 PREFETCH_BEHIND = 1
@@ -196,6 +197,7 @@ class MainWindow(QMainWindow):
         self._panel_scale = theme.appearance.scale
         self._sheet: ShortcutSheet | None = None
         self._guide: TaggingGuide | None = None
+        self._updates: UpdateDialog | None = None
 
         self._thumbnails = ThumbnailCache(self)
         self._images = ImageLoader(self)
@@ -379,6 +381,7 @@ class MainWindow(QMainWindow):
             "edit_crop": self._edit_crop,
             "guide": self._show_guide,
             "shortcuts": self._show_shortcuts,
+            "update": self._show_updates,
             "add_to_app_menu": self._add_to_app_menu,
             "remove_from_app_menu": self._remove_from_app_menu,
             "about": self._about,
@@ -1049,6 +1052,25 @@ class MainWindow(QMainWindow):
         self._sheet.raise_()
         self._sheet.activateWindow()
 
+    def _show_updates(self) -> None:
+        if self._updates is None:
+            self._updates = UpdateDialog(self._theme, self)
+            self._updates.restart_requested.connect(self._restart)
+        self._updates.start()
+        self._updates.show()
+        self._updates.raise_()
+        self._updates.activateWindow()
+
+    def _restart(self) -> None:
+        """Start this installation again in the folder open now, then close this window."""
+        command = desktop.launch_command()
+        folders = [str(path) for path in self._last_open[0]] if self._last_open else []
+        started, _ = QProcess.startDetached(command[0], [*command[1:], *folders])
+        if not started:
+            self._status.say(f"Couldn't start {shlex.join(command)}: start {APP_NAME} again")
+            return
+        self.close()
+
     def _about(self) -> None:
         QMessageBox.about(
             self,
@@ -1315,4 +1337,6 @@ class MainWindow(QMainWindow):
         self._opener.shutdown()
         self._images.shutdown()
         self._thumbnails.shutdown()
+        if self._updates is not None:
+            self._updates.shutdown()
         super().closeEvent(event)
