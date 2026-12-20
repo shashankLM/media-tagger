@@ -146,6 +146,12 @@ class Workspace:
     def item(self, rel: str) -> MediaItem | None:
         return self._by_rel.get(rel)
 
+    def item_at(self, path: Path) -> MediaItem | None:
+        """The file at ``path``, a path as the scan gives it, if it is one of these."""
+        if not path.is_relative_to(self.root):
+            return None
+        return self._by_rel.get(path.relative_to(self.root).as_posix())
+
     def annotation(self, rel: str) -> Annotation:
         return self._annotations.get(rel, EMPTY)
 

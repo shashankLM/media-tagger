@@ -108,7 +108,8 @@ class _OpenRequest:
     paths: tuple[Path, ...]
     recursive: bool
     default_tagset: TagSet
-    select: str | None
+    #: The file to show, by the path the scan gives it.
+    select: Path | None
     #: The window's lock, kept if the request opens the same folder again.
     lock: FolderLock | None
     #: Said with the outcome, as "Opening…" would replace anything said before it.
@@ -249,7 +250,7 @@ class MainWindow(QMainWindow):
     def tag_panel(self) -> TagPanel:
         return self._tags
 
-    def open_paths(self, paths: Sequence[Path], *, select: str | None = None) -> None:
+    def open_paths(self, paths: Sequence[Path], *, select: Path | None = None) -> None:
         """Open files and folders. A single file opens its folder, showing that file."""
         candidates = [path.expanduser() for path in paths]
         existing = [path for path in candidates if path.exists()]
@@ -261,8 +262,10 @@ class MainWindow(QMainWindow):
             self._say_notes(notes)
             return
         if len(existing) == 1 and existing[0].is_file():
-            folder, name = existing[0].parent, existing[0].name
-            self._start_open((folder,), recursive=False, select=name, notes=notes)
+            # The scan resolves the folder but keeps a linked file's own name.
+            folder = existing[0].parent.resolve()
+            file = folder / existing[0].name
+            self._start_open((folder,), recursive=False, select=file, notes=notes)
         else:
             recursive = self._behavior.scan_subfolders
             self._start_open(tuple(existing), recursive=recursive, select=select, notes=notes)
@@ -278,7 +281,7 @@ class MainWindow(QMainWindow):
         paths, recursive = self._last_open
         self._thumbnails.retry_failed()
         self._images.clear()
-        select = self._current.rel if self._current is not None else None
+        select = self._current.path if self._current is not None else None
         self._start_open(paths, recursive=recursive, select=select)
 
     # -- building ---------------------------------------------------------------------------
@@ -504,7 +507,7 @@ class MainWindow(QMainWindow):
         paths: tuple[Path, ...],
         *,
         recursive: bool,
-        select: str | None,
+        select: Path | None,
         notes: tuple[str, ...] = (),
     ) -> None:
         if self._request is not None:
@@ -543,7 +546,7 @@ class MainWindow(QMainWindow):
         if notes:
             self._status.say("  ·  ".join(notes))
 
-    def _set_workspace(self, opened: _Opened, select: str | None) -> list[str]:
+    def _set_workspace(self, opened: _Opened, select: Path | None) -> list[str]:
         """Show ``opened`` and return the notes about it the user should read."""
         workspace = opened.workspace
         notes = []
@@ -558,7 +561,8 @@ class MainWindow(QMainWindow):
         if workspace.skipped_lines:
             lines = plural(workspace.skipped_lines, "damaged line")
             notes.append(f"Skipped {lines} in the tag log")
-        if not (select and self._library.set_current(select)):
+        shown = workspace.item_at(select) if select is not None else None
+        if not (shown and self._library.set_current(shown.rel)):
             self._library.set_current_row(0)
         # A model reset emits no currentChanged.
         self._on_current_changed(self._library.current_rel())

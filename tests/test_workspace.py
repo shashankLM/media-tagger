@@ -178,6 +178,14 @@ def test_an_unreadable_tag_set_file_is_an_error_not_a_guess(folder: Path, conten
         _open(folder)
 
 
+def test_a_file_is_found_by_the_path_the_scan_gives_it(folder: Path, tmp_path: Path) -> None:
+    workspace = _open(folder)
+    found = workspace.item_at(folder.resolve() / "b.jpg")
+    assert found is not None and found.rel == "b.jpg"
+    assert workspace.item_at(folder.resolve() / "notes.txt") is None
+    assert workspace.item_at(tmp_path / "b.jpg") is None
+
+
 def test_tags_of_files_that_are_gone_are_kept_but_not_counted(folder: Path) -> None:
     workspace = _open(folder, _tagset())
     workspace.toggle_tag(["a.jpg", "b.jpg"], "night")

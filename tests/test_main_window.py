@@ -82,6 +82,22 @@ def test_opening_one_file_shows_its_folder_at_that_file(
     assert window.current is not None and window.current.rel == "p3.png"
 
 
+def test_one_file_through_a_linked_folder_or_a_relative_path_is_the_one_shown(
+    qtbot: QtBot,
+    window: MainWindow,
+    photos: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    link = tmp_path / "link"
+    link.symlink_to(photos, target_is_directory=True)
+    _open(qtbot, window, link / "p3.png")
+    assert window.current is not None and window.current.rel == "p3.png"
+    monkeypatch.chdir(photos)
+    _open(qtbot, window, Path("p4.png"))
+    assert window.current is not None and window.current.rel == "p4.png"
+
+
 def test_a_folder_without_media_says_so(qtbot: QtBot, window: MainWindow, tmp_path: Path) -> None:
     (tmp_path / "notes.txt").write_text("not media")
     _open(qtbot, window, tmp_path)
