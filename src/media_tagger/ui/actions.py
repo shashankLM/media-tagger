@@ -151,6 +151,10 @@ MENUS: tuple[tuple[str, tuple[Entry, ...]], ...] = (
         "&Help",
         (
             Spec("shortcuts", "Keyboard shortcuts", ("F1",), icon="keyboard"),
+            SEPARATOR,
+            Spec("add_to_app_menu", "Add Media Tagger to the app menu"),
+            Spec("remove_from_app_menu", "Remove Media Tagger from the app menu"),
+            SEPARATOR,
             Spec("about", "About Media Tagger"),
         ),
     ),
