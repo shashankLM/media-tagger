@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import shutil
 from dataclasses import replace
 from pathlib import Path
@@ -14,7 +15,7 @@ from pytestqt.qtbot import QtBot
 
 from media_tagger import desktop
 from media_tagger.core.crop import CropRule
-from media_tagger.core.taglog import Annotation
+from media_tagger.core.taglog import Annotation, TagLog
 from media_tagger.core.tagset import TagSet
 from media_tagger.core.workspace import DATA_DIR_NAME, LOG_FILE, TAGSET_FILE
 from media_tagger.theme.manager import ThemeManager
@@ -133,6 +134,44 @@ def test_copy_previous_gives_this_file_the_last_files_tags(
     window.commands["tag_2"].trigger()
     window.commands["copy_previous"].trigger()
     assert _tags(window, "p1.png") == {"rain", "fog"}
+
+
+def _full_disk(*_args: object) -> None:
+    raise OSError(errno.ENOSPC, "No space left on device")
+
+
+def test_a_copy_that_fails_to_save_is_not_called_already_tagged(
+    qtbot: QtBot, window: MainWindow, photos: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _open(qtbot, window, photos)
+    window.commands["tag_1"].trigger()
+    window.commands["next"].trigger()
+    toasts: list[str] = []
+    monkeypatch.setattr(window.canvas, "toast", lambda text, *_: toasts.append(text))
+    with monkeypatch.context() as patch:
+        patch.setattr(TagLog, "append", _full_disk)
+        window.commands["copy_previous"].trigger()
+    assert toasts == []
+    assert window.statusBar().currentMessage() == (
+        "Couldn't save the tags: No space left on device"
+    )
+    window.commands["copy_previous"].trigger()
+    window.commands["copy_previous"].trigger()
+    assert toasts == ["Copied tags from p0.png", "Already tagged the same"]
+
+
+def test_review_and_next_stays_on_a_file_it_could_not_save(
+    qtbot: QtBot, window: MainWindow, photos: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _open(qtbot, window, photos)
+    with monkeypatch.context() as patch:
+        patch.setattr(TagLog, "append", _full_disk)
+        window.commands["review_next"].trigger()
+    assert window.current is not None and window.current.rel == "p0.png"
+    window.commands["review_next"].trigger()
+    window.commands["previous"].trigger()
+    window.commands["review_next"].trigger()
+    assert window.current is not None and window.current.rel == "p1.png"
 
 
 def test_review_and_next_works_through_a_not_reviewed_filter(

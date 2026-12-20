@@ -756,16 +756,18 @@ class MainWindow(QMainWindow):
         tags = workspace.annotation(previous.rel).tags
         if not tags:
             self._canvas.toast("The previous file has no tags")
-        elif self._edit(lambda ws: ws.set_tags(targets, tags)) is None:
+        elif all(workspace.annotation(rel).tags == tags for rel in targets):
             self._canvas.toast("Already tagged the same")
-        else:
+        elif self._edit(lambda ws: ws.set_tags(targets, tags)) is not None:
             self._canvas.toast(f"Copied tags from {previous.name}")
 
     def review_and_next(self) -> None:
-        targets = self._targets()
-        if not targets or self._workspace is None or self._view_only:
+        workspace, targets = self._workspace, self._targets()
+        if not targets or workspace is None or self._view_only:
             return
-        self._edit(lambda workspace: workspace.set_reviewed(targets, True))
+        reviewed = all(workspace.annotation(rel).reviewed for rel in targets)
+        if not reviewed and self._edit(lambda ws: ws.set_reviewed(targets, True)) is None:
+            return  # Not saved: moving on would leave the file looking done.
         last = max(self._library.selected_rows(), default=self._library.current_row())
         if last + 1 < self._library.row_count():
             self._library.set_current_row(last + 1)
