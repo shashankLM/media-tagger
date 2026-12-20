@@ -409,6 +409,7 @@ class MainWindow(QMainWindow):
         commands["lock"].toggled.connect(self._set_locked)
         commands["loop"].toggled.connect(self._set_loop)
         commands["mute"].toggled.connect(self._set_muted)
+        commands["subfolders"].toggled.connect(self._set_subfolders)
 
         library.current_changed.connect(self._on_current_changed)
         library.selection_changed.connect(self._refresh_tag_panel)
@@ -459,6 +460,7 @@ class MainWindow(QMainWindow):
         self.commands["loop"].setChecked(behavior.loop)
         self.commands["mute"].setChecked(behavior.muted)
         self.commands["overlay"].setChecked(behavior.show_overlay)
+        self.commands["subfolders"].setChecked(behavior.scan_subfolders)
         self._player.set_looping(behavior.loop)
         self._player.set_muted(behavior.muted)
         self._player.set_volume(behavior.volume)
@@ -639,6 +641,14 @@ class MainWindow(QMainWindow):
         clear = menu.addAction("Clear list")
         clear.setEnabled(bool(folders))
         clear.triggered.connect(self._settings.clear_recent_folders)
+
+    def _set_subfolders(self, include: bool) -> None:
+        """Remember the choice, and show what is open that way now, at the same file."""
+        self._update_behavior(scan_subfolders=include)
+        if self._last_open is not None and self._last_open[1] != include:
+            paths, _ = self._last_open
+            select = self._current.path if self._current is not None else None
+            self._start_open(paths, recursive=include, select=select)
 
     # -- crop ---------------------------------------------------------------------------------
 

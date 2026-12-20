@@ -55,7 +55,7 @@ BEHAVIOR_LABELS = {
     "autoplay": "Play videos as soon as they open",
     "loop": "Loop videos",
     "muted": "Start videos muted",
-    "scan_subfolders": "Include subfolders when opening a folder",
+    "scan_subfolders": "Include subfolders",
     "reopen_last_folder": "Reopen the last folder at start",
     "show_overlay": "Show tags on the media",
 }

@@ -426,6 +426,58 @@ def test_windows_on_a_tagged_folder_and_a_folder_inside_it_edit_one_at_a_time(
     assert third.workspace is not None and third.workspace.read_only
 
 
+def _rels(window: MainWindow) -> list[str]:
+    assert window.workspace is not None
+    return [item.rel for item in window.workspace.items]
+
+
+def test_include_subfolders_applies_to_the_open_folder_at_once_and_is_remembered(
+    qtbot: QtBot, window: MainWindow, photos: Path, sub: Path
+) -> None:
+    _open(qtbot, window, photos)
+    assert window.commands["subfolders"].isChecked()
+    assert _rels(window)[-2:] == ["sub/q0.png", "sub/q1.png"]
+    window.library.set_current("p2.png")
+    with qtbot.waitSignal(window.open_finished, timeout=10_000):
+        window.commands["subfolders"].trigger()
+    assert _rels(window) == [f"p{i}.png" for i in range(6)]
+    assert window.current is not None and window.current.rel == "p2.png"
+    assert not Settings().behavior().scan_subfolders
+    with qtbot.waitSignal(window.open_finished, timeout=10_000):
+        window.commands["reload"].trigger()
+    assert len(_rels(window)) == 6
+    with qtbot.waitSignal(window.open_finished, timeout=10_000):
+        window.commands["subfolders"].trigger()
+    assert len(_rels(window)) == 8
+
+
+def test_preferences_leave_subfolders_out_of_the_open_folder_at_once(
+    qtbot: QtBot, window: MainWindow, photos: Path, sub: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _open(qtbot, window, photos)
+    monkeypatch.setattr(PreferencesDialog, "exec", lambda _dialog: 1)
+    monkeypatch.setattr(
+        PreferencesDialog, "behavior", lambda _dialog: Behavior(scan_subfolders=False)
+    )
+    with qtbot.waitSignal(window.open_finished, timeout=10_000):
+        window.commands["preferences"].trigger()
+    assert not window.commands["subfolders"].isChecked()
+    assert len(_rels(window)) == 6
+
+
+def test_one_file_opens_its_folder_without_subfolders_until_they_are_asked_for(
+    qtbot: QtBot, window: MainWindow, photos: Path, sub: Path
+) -> None:
+    _open(qtbot, window, photos / "p3.png")
+    assert len(_rels(window)) == 6
+    with qtbot.assertNotEmitted(window.open_finished, wait=200):
+        window.commands["subfolders"].setChecked(False)
+    with qtbot.waitSignal(window.open_finished, timeout=10_000):
+        window.commands["subfolders"].setChecked(True)
+    assert len(_rels(window)) == 8
+    assert window.current is not None and window.current.rel == "p3.png"
+
+
 def test_hidden_panels_stay_hidden_next_time(
     qtbot: QtBot, window: MainWindow, theme: ThemeManager
 ) -> None:

@@ -11,9 +11,10 @@ viewer: nothing is written until the first tag.
 - Drop files or folders on the window.
 - From a terminal: `media-tagger PATH...`
 
-A folder brings its subfolders along, and hidden files and folders are skipped. A single
-file opens its folder at that file. Preferences > Behaviour can leave subfolders out, and
-reopen the last folder when Media Tagger starts.
+A folder brings its subfolders along, and hidden files and folders are skipped.
+File > Include subfolders turns subfolders off or on, for the open folder at once. A
+single file opens its folder at that file, without subfolders. Preferences > Behaviour
+can reopen the last folder when Media Tagger starts.
 
 A folder inside a folder you've tagged uses that folder's tags. Open `trips/2024` after
 tagging `trips`, and the tags you made there show, and new ones are added to them.
