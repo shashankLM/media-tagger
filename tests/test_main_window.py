@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction
-from PySide6.QtWidgets import QLabel, QMenu
+from PySide6.QtWidgets import QLabel, QMenu, QSplitter
 from pytestqt.qtbot import QtBot
 
 from media_tagger import desktop
@@ -516,3 +516,16 @@ def test_the_crop_editor_tries_the_rule_on_this_frame_and_applies_it(
     assert (window.canvas.crop.width(), window.canvas.crop.height()) == (64, 24)
     assert Settings().recent_crop_rules() == [CropRule("bottom = H // 2")]
     assert len(_crop_choices(window)) == 2
+
+
+def test_a_panel_shown_again_keeps_its_width(qtbot: QtBot, window: MainWindow) -> None:
+    splitter = window.findChild(QSplitter)
+    assert splitter is not None
+    sizes = splitter.sizes()
+    splitter.setSizes([sizes[0] + 100, sizes[1] - 100, sizes[2]])
+    widths = splitter.sizes()
+    for action_id in ("toggle_library", "focus_mode"):
+        window.commands[action_id].trigger()
+        qtbot.waitUntil(lambda: splitter.sizes()[0] == 0)
+        window.commands[action_id].trigger()
+        assert splitter.sizes() == widths

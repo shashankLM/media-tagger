@@ -929,11 +929,17 @@ class MainWindow(QMainWindow):
         focus = self.commands["focus_mode"].isChecked()
         self.menuBar().setVisible(not focus)
         self._status.setVisible(not focus)
+        visible = {
+            index: not focus and self.commands[action_id].isChecked()
+            for action_id, index in _PANELS
+        }
+        for index, shown in visible.items():
+            self._splitter.widget(index).setVisible(shown)
+        # A re-shown panel gets its old width back, but sizes() reports it only after this.
+        self._splitter.refresh()
         sizes = self._splitter.sizes()
-        for action_id, index in _PANELS:
-            visible = not focus and self.commands[action_id].isChecked()
-            self._splitter.widget(index).setVisible(visible)
-            if visible and sum(sizes) > 0 and sizes[index] < MIN_PANEL_WIDTH:
+        for index, shown in visible.items():
+            if shown and sum(sizes) > 0 and sizes[index] < MIN_PANEL_WIDTH:
                 width = self._theme.metrics.px(PANEL_WIDTH)
                 sizes[index], sizes[1] = width, max(sizes[1] - width, 0)
                 self._splitter.setSizes(sizes)
