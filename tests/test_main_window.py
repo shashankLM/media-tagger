@@ -8,9 +8,9 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, Qt
 from PySide6.QtGui import QAction
-from PySide6.QtWidgets import QLabel, QMenu, QSplitter, QToolButton
+from PySide6.QtWidgets import QApplication, QDialog, QLabel, QMenu, QSplitter, QToolButton
 from pytestqt.qtbot import QtBot
 
 from media_tagger import desktop
@@ -21,11 +21,13 @@ from media_tagger.core.workspace import DATA_DIR_NAME, LOG_FILE, TAGSET_FILE
 from media_tagger.theme.manager import ThemeManager
 from media_tagger.ui.cheatsheet import ShortcutSheet
 from media_tagger.ui.crop_dialog import CropRuleDialog
+from media_tagger.ui.export_dialog import ExportDialog
 from media_tagger.ui.folder_lock import FolderLock
 from media_tagger.ui.library import QuickFilter
 from media_tagger.ui.main_window import MainWindow, human_size
 from media_tagger.ui.preferences import PreferencesDialog
 from media_tagger.ui.settings import Behavior, Settings
+from media_tagger.ui.tagset_editor import TagSetEditor
 
 pytestmark = pytest.mark.gui
 
@@ -623,3 +625,27 @@ def test_key_hints_name_the_keys_bound_now(
         "Ctrl+Return marks reviewed and moves on; Shift+Return toggles"
     )
     assert _tool_button(window, "Playback speed").toolTip() == "Playback speed  ( [  \\ )"
+
+
+@pytest.mark.parametrize(
+    ("action_id", "dialog_type"),
+    [
+        ("edit_tagset", TagSetEditor),
+        ("preferences", PreferencesDialog),
+        ("export", ExportDialog),
+        ("edit_crop", CropRuleDialog),
+    ],
+)
+def test_a_closed_dialog_is_freed(
+    qtbot: QtBot,
+    window: MainWindow,
+    photos: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    action_id: str,
+    dialog_type: type[QDialog],
+) -> None:
+    _open(qtbot, window, photos)
+    monkeypatch.setattr(dialog_type, "exec", lambda _dialog: 0)
+    window.commands[action_id].trigger()
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert window.findChildren(dialog_type) == []

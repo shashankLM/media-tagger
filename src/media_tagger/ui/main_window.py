@@ -863,8 +863,11 @@ class MainWindow(QMainWindow):
         if self._view_only:
             return
         editor = TagSetEditor(self._tagset(), self._tag_counts(), self)
-        if editor.exec():
-            self._set_tagset(editor.tagset())
+        try:
+            if editor.exec():
+                self._set_tagset(editor.tagset())
+        finally:
+            editor.deleteLater()
 
     def _set_locked(self, locked: bool) -> None:
         self._locked = locked
@@ -997,21 +1000,29 @@ class MainWindow(QMainWindow):
     def _preferences(self) -> None:
         overrides = self._settings.shortcut_overrides()
         dialog = PreferencesDialog(self._theme, self._behavior, self.commands, overrides, self)
-        if not dialog.exec():
-            return
-        self._behavior = dialog.behavior()
-        self._settings.set_behavior(self._behavior)
-        self._apply_behavior()
-        overrides = dialog.overrides()
-        self._settings.set_shortcut_overrides(overrides)
-        self.commands.apply_shortcuts(overrides)
-        self._refresh_key_hints()
-        if self._current is None:
-            self._show_placeholder()
+        try:
+            if not dialog.exec():
+                return
+            self._behavior = dialog.behavior()
+            self._settings.set_behavior(self._behavior)
+            self._apply_behavior()
+            overrides = dialog.overrides()
+            self._settings.set_shortcut_overrides(overrides)
+            self.commands.apply_shortcuts(overrides)
+            self._refresh_key_hints()
+            if self._current is None:
+                self._show_placeholder()
+        finally:
+            dialog.deleteLater()
 
     def _export(self) -> None:
-        if self._workspace is not None:
-            ExportDialog(self._workspace, self).exec()
+        if self._workspace is None:
+            return
+        dialog = ExportDialog(self._workspace, self)
+        try:
+            dialog.exec()
+        finally:
+            dialog.deleteLater()
 
     def _show_shortcuts(self) -> None:
         if self._sheet is None:
