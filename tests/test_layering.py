@@ -18,6 +18,7 @@ QT_ROOTS = {"PySide6", "shiboken6"}
 QT_FREE = sorted(
     [
         *(PACKAGE / "core").rglob("*.py"),
+        PACKAGE / "desktop.py",
         PACKAGE / "media" / "ffmpeg.py",
         PACKAGE / "media" / "lru.py",
         PACKAGE / "theme" / "appearance.py",

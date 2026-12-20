@@ -12,20 +12,24 @@ from pathlib import Path
 from media_tagger import APP_ID
 
 
-def _xdg(variable: str, fallback: str) -> Path:
+def _base(variable: str, fallback: str) -> Path:
     value = os.environ.get(variable, "")
     # The spec calls a relative path in these variables invalid: it must be ignored.
-    base = Path(value) if value and Path(value).is_absolute() else Path.home() / fallback
-    return base / APP_ID
+    return Path(value) if value and Path(value).is_absolute() else Path.home() / fallback
+
+
+def data_home() -> Path:
+    """The user's data folder itself, where menu entries and icons are installed."""
+    return _base("XDG_DATA_HOME", ".local/share")
 
 
 def config_dir() -> Path:
-    return _xdg("XDG_CONFIG_HOME", ".config")
+    return _base("XDG_CONFIG_HOME", ".config") / APP_ID
 
 
 def data_dir() -> Path:
-    return _xdg("XDG_DATA_HOME", ".local/share")
+    return data_home() / APP_ID
 
 
 def cache_dir() -> Path:
-    return _xdg("XDG_CACHE_HOME", ".cache")
+    return _base("XDG_CACHE_HOME", ".cache") / APP_ID
