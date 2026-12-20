@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QLabel
 from pytestqt.qtbot import QtBot
 
@@ -35,3 +36,10 @@ def test_with_nothing_chosen_there_is_nothing_to_reset(dialog: ResetDialog) -> N
     assert not dialog.reset_button.isEnabled()
     dialog.cache_box.setChecked(True)
     assert dialog.reset_button.isEnabled()
+
+
+def test_enter_cancels_rather_than_resets(qtbot: QtBot, dialog: ResetDialog) -> None:
+    with qtbot.waitActive(dialog):
+        dialog.show()
+    with qtbot.waitSignal(dialog.rejected, timeout=1000):
+        qtbot.keyClick(dialog, Qt.Key.Key_Return)

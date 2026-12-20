@@ -42,7 +42,6 @@ class ResetDialog(QDialog):
         note.setWordWrap(True)
         note.setObjectName("Dim")
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
-        buttons.button(QDialogButtonBox.StandardButton.Cancel).setDefault(True)
         self.reset_button = buttons.addButton(
             "Reset and restart", QDialogButtonBox.ButtonRole.DestructiveRole
         )
@@ -59,6 +58,8 @@ class ResetDialog(QDialog):
         layout.addWidget(note)
         layout.addStretch(1)
         layout.addWidget(buttons)
+        # Only a button already in the dialog can be its default; Enter must not reset.
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setDefault(True)
         self.resize(theme.metrics.px(520), self.sizeHint().height())
 
     def _refresh(self) -> None:
