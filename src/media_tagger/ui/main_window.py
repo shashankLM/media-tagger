@@ -51,6 +51,7 @@ from PySide6.QtWidgets import (
 )
 
 from media_tagger import APP_NAME, __version__, desktop
+from media_tagger.core.crop import CropRule
 from media_tagger.core.defaults import load_default_tagset, save_default_tagset
 from media_tagger.core.media import (
     IMAGE_EXTENSIONS,
@@ -71,6 +72,7 @@ from media_tagger.theme.palettes import FAMILIES
 from media_tagger.ui.actions import EDITING, MENUS, Actions, Submenu
 from media_tagger.ui.canvas import ZOOM_STEP, MediaCanvas, Overlay, OverlayTag
 from media_tagger.ui.cheatsheet import ShortcutSheet
+from media_tagger.ui.crop_dialog import CropRuleDialog
 from media_tagger.ui.export_dialog import ExportDialog
 from media_tagger.ui.folder_lock import FolderLock
 from media_tagger.ui.library import LibraryPanel
@@ -210,6 +212,7 @@ class MainWindow(QMainWindow):
         self._build_layout()
         self._submenus = self._build_menus()
         self._theme_group = self._build_theme_menu(self._submenus["themes"])
+        self._crop_choices = QActionGroup(self)
         self._connect()
         self._restore_layout()
         self._apply_behavior()
@@ -301,6 +304,8 @@ class MainWindow(QMainWindow):
                 else:
                     menu.addAction(self.commands[entry.id])
         submenus["recent"].aboutToShow.connect(self._fill_recent)
+        submenus["crop"].aboutToShow.connect(self._fill_crop_menu)
+        submenus["crop"].setToolTipsVisible(True)
         return submenus
 
     def _build_theme_menu(self, menu: QMenu) -> QActionGroup:
@@ -360,6 +365,7 @@ class MainWindow(QMainWindow):
             "normal_speed": lambda: self._set_speed(1.0),
             "new_tag": self._tags.focus_add,
             "edit_tagset": self._edit_tagset,
+            "edit_crop": self._edit_crop,
             "shortcuts": self._show_shortcuts,
             "add_to_app_menu": self._add_to_app_menu,
             "remove_from_app_menu": self._remove_from_app_menu,
@@ -393,6 +399,7 @@ class MainWindow(QMainWindow):
         ):
             signal.connect(lambda *_: self._overlay_timer.start())
         self._canvas.zoom_changed.connect(self._status.set_zoom)
+        self._canvas.crop_changed.connect(self._on_crop_changed)
         self._tags.toggled.connect(self.toggle_tag)
         self._tags.add_requested.connect(self.add_tag)
         self._tags.reviewed_clicked.connect(self.toggle_reviewed)
@@ -518,6 +525,7 @@ class MainWindow(QMainWindow):
         self._previous_rel = ""
         self._library.set_workspace(workspace)
         self._show_media(None)
+        self._canvas.set_crop_rule(self._settings.crop_rule(workspace.root))
         self._settings.add_recent_folder(workspace.root)
         if workspace.skipped_lines:
             self._status.say(f"Skipped {workspace.skipped_lines} damaged lines in the tag log")
@@ -591,6 +599,75 @@ class MainWindow(QMainWindow):
         clear = menu.addAction("Clear list")
         clear.setEnabled(bool(folders))
         clear.triggered.connect(self._settings.clear_recent_folders)
+
+    # -- crop ---------------------------------------------------------------------------------
+
+    def _fill_crop_menu(self) -> None:
+        menu = self._submenus["crop"]
+        menu.clear()
+        current = self._canvas.crop_rule
+        rules: list[CropRule | None] = [None, *self._settings.recent_crop_rules()]
+        if current not in rules:
+            rules.insert(1, current)
+        for rule in rules:
+            action = menu.addAction("No crop" if rule is None else rule.label.replace("&", "&&"))
+            action.setCheckable(True)
+            action.setChecked(rule == current)
+            if rule is not None:
+                action.setToolTip(rule.text)
+            action.triggered.connect(lambda _checked=False, r=rule: self._set_crop_rule(r))
+            self._crop_choices.addAction(action)
+
+    def _edit_crop(self) -> None:
+        if self._workspace is None:
+            return
+        image = self._canvas.image
+        frame = None if image is None or image.isNull() else (image.width(), image.height())
+        dialog = CropRuleDialog(
+            self._theme,
+            self._canvas.crop_rule,
+            self._settings.recent_crop_rules(),
+            frame,
+            self,
+        )
+        try:
+            if dialog.exec():
+                self._set_crop_rule(dialog.rule())
+        finally:
+            dialog.deleteLater()
+
+    def _set_crop_rule(self, rule: CropRule | None) -> None:
+        """Crop this folder with ``rule``, or show whole frames for None, from now on.
+
+        No view-only check: a crop changes only what this person sees, and it is kept in
+        the app's settings, not in the folder.
+        """
+        if self._workspace is None:
+            return
+        self._settings.set_crop_rule(self._workspace.root, rule)
+        if rule is not None:
+            self._settings.add_recent_crop_rule(rule)
+        # Said first, so a rule that fails on this frame replaces it with the reason.
+        if rule is None:
+            self._status.say("No crop for this folder")
+        else:
+            self._status.say(f"Cropping this folder with “{rule.label}”")
+        self._canvas.set_crop_rule(rule)
+
+    def _on_crop_changed(self) -> None:
+        crop, error, rule = self._canvas.crop, self._canvas.crop_error, self._canvas.crop_rule
+        label = rule.label if rule is not None else ""
+        if error:
+            self._status.set_crop("Crop failed", f"{label}: {error}")
+            self._status.say(f"Showing the whole frame, as the crop rule failed: {error}")
+        elif crop is not None:
+            right, bottom = crop.x() + crop.width(), crop.y() + crop.height()
+            self._status.set_crop(
+                f"Crop {crop.width()} × {crop.height()}",
+                f"{label}: left {crop.x()}, top {crop.y()}, right {right}, bottom {bottom}",
+            )
+        else:
+            self._status.set_crop("")
 
     # -- navigation ---------------------------------------------------------------------------
 
@@ -1134,8 +1211,9 @@ class MainWindow(QMainWindow):
         self.commands["redo"].setEnabled(can_redo)
         self.commands["new_tag"].setEnabled(not self._view_only)
         self.commands["edit_tagset"].setEnabled(not self._view_only)
-        for action_id in ("reload", "export"):
+        for action_id in ("reload", "export", "edit_crop"):
             self.commands[action_id].setEnabled(workspace is not None)
+        self._submenus["crop"].menuAction().setEnabled(workspace is not None)
 
     # -- events -------------------------------------------------------------------------------
 

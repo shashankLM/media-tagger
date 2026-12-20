@@ -39,6 +39,10 @@ modules that must never import Qt; a new Qt-free module goes on that list.
 - **Library filter.** Filter changes go through `_rows_filter_change()`
   (`beginFilterChange`/`endFilterChange(Direction.Rows)`, PySide6 6.10+). The current and
   selected files stay pinned, visible under any filter.
+- **Crop rules.** `core/crop.py` checks a rule's syntax tree against a whitelist and walks
+  it itself; nothing reaches `eval`. A rule is a view setting, kept per folder in
+  `settings.ini`, so view-only windows can crop and the media folder sees no write. The
+  canvas runs it once per frame size, and a size it fails on shows whole.
 - **Themes.** `ThemeManager.set_appearance` debounces; pass `immediate=True` when the
   change must show now.
 

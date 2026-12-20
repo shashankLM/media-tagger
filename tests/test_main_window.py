@@ -8,15 +8,18 @@ from pathlib import Path
 
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QLabel
+from PySide6.QtGui import QAction
+from PySide6.QtWidgets import QLabel, QMenu
 from pytestqt.qtbot import QtBot
 
 from media_tagger import desktop
+from media_tagger.core.crop import CropRule
 from media_tagger.core.taglog import Annotation
 from media_tagger.core.tagset import TagSet
 from media_tagger.core.workspace import DATA_DIR_NAME, LOG_FILE, TAGSET_FILE
 from media_tagger.theme.manager import ThemeManager
 from media_tagger.ui.cheatsheet import ShortcutSheet
+from media_tagger.ui.crop_dialog import CropRuleDialog
 from media_tagger.ui.folder_lock import FolderLock
 from media_tagger.ui.library import QuickFilter
 from media_tagger.ui.main_window import MainWindow, human_size
@@ -401,3 +404,76 @@ def test_the_help_menu_adds_and_removes_the_app_menu_entry(
     assert status.currentMessage() == "Removed Media Tagger from the app menu"
     window.commands["remove_from_app_menu"].trigger()
     assert status.currentMessage() == "Media Tagger wasn't in the app menu"
+
+
+def _crop_choices(window: MainWindow) -> dict[str, QAction]:
+    menu = next(menu for menu in window.findChildren(QMenu) if menu.title() == "Crop")
+    menu.aboutToShow.emit()
+    return {action.text(): action for action in menu.actions()}
+
+
+def test_a_crop_rule_from_the_menu_crops_the_folder_and_is_remembered(
+    qtbot: QtBot, window: MainWindow, photos: Path, tmp_path: Path
+) -> None:
+    left_half = CropRule("right = W // 2", "Left half")
+    Settings().add_recent_crop_rule(left_half)
+    _open(qtbot, window, photos)
+    choices = _crop_choices(window)
+    assert list(choices) == ["No crop", "Left half"]
+    assert choices["No crop"].isChecked()
+    choices["Left half"].trigger()
+    qtbot.waitUntil(lambda: window.canvas.crop is not None)
+    assert (window.canvas.crop.width(), window.canvas.crop.height()) == (32, 48)
+    assert "Crop 32 × 48" in _badges(window)
+    assert _crop_choices(window)["Left half"].isChecked()
+
+    other = tmp_path / "other"
+    shutil.copytree(photos, other)
+    _open(qtbot, window, other)
+    assert window.canvas.crop is None
+    assert not any(badge.startswith("Crop") for badge in _badges(window))
+    _open(qtbot, window, photos)
+    qtbot.waitUntil(lambda: window.canvas.crop is not None)
+
+    _crop_choices(window)["No crop"].trigger()
+    assert window.canvas.crop is None
+    assert window.workspace is not None
+    assert Settings().crop_rule(window.workspace.root) is None
+
+
+def test_a_view_only_window_can_still_crop(
+    qtbot: QtBot, window: MainWindow, theme: ThemeManager, photos: Path
+) -> None:
+    _open(qtbot, window, photos)
+    second = _window(qtbot, theme)
+    _open(qtbot, second, photos)
+    assert second.workspace is not None and second.workspace.read_only
+    Settings().add_recent_crop_rule(CropRule("bottom = H // 2", "Top half"))
+    _crop_choices(second)["Top half"].trigger()
+    qtbot.waitUntil(lambda: second.canvas.crop is not None)
+    assert (second.canvas.crop.width(), second.canvas.crop.height()) == (64, 24)
+
+
+def test_the_crop_editor_tries_the_rule_on_this_frame_and_applies_it(
+    qtbot: QtBot, window: MainWindow, photos: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _open(qtbot, window, photos)
+    qtbot.waitUntil(lambda: window.canvas.image is not None)
+    shown: list[str] = []
+
+    def write_and_apply(dialog: CropRuleDialog) -> int:
+        shown.append(dialog.result.text())
+        dialog.rule_edit.setPlainText("bottom = H // 2")
+        shown.append(dialog.result.text())
+        return 1
+
+    monkeypatch.setattr(CropRuleDialog, "exec", write_and_apply)
+    window.commands["edit_crop"].trigger()
+    assert shown == [
+        "No rule: every frame shows whole.",
+        "On this 64 × 48 frame: left 0, top 0, right 64, bottom 24, showing 64 × 24.",
+    ]
+    assert window.canvas.crop is not None
+    assert (window.canvas.crop.width(), window.canvas.crop.height()) == (64, 24)
+    assert Settings().recent_crop_rules() == [CropRule("bottom = H // 2")]
+    assert len(_crop_choices(window)) == 2

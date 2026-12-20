@@ -63,6 +63,9 @@ install it on.
 - **Review.** Enter marks the file reviewed and moves to the next; N jumps to the next
   file not yet reviewed.
 - **Only look.** Ctrl+L locks tagging, so no key can change a tag.
+- **Crop.** C opens the folder's [crop rule](#crop-rules), say to show one half of
+  side-by-side video, and View > Crop switches between recent rules and none. Each folder
+  keeps its own.
 - **Two windows.** Only one window at a time can edit a folder. Another window opened on
   the same folder is view-only and says so; close the first, then press F5 in the second
   to edit there. This works within one computer: two computers tagging the same network
@@ -102,10 +105,41 @@ F1 lists every shortcut. The ones used most:
 | R / M                         | Loop / mute                            |
 | Z / Shift+Z                   | Fit / actual size                      |
 | = / -                         | Zoom the media                         |
+| C                             | Edit the folder's crop rule            |
 | Ctrl+= / Ctrl+- / Ctrl+0      | Zoom the whole interface               |
 | Ctrl+Shift+D                  | Dark / light                           |
 | Ctrl+[ / Ctrl+]               | Show or hide the file list / tag panel |
 | F / F11                       | Focus mode / full screen               |
+
+## Crop rules
+
+A crop rule works out from a frame's size which part of it to show. The canvas then shows,
+fits and zooms only that part, for pictures and video alike. A rule is a few lines of
+Python-style arithmetic:
+
+- `W` and `H` are the frame's width and height.
+- Set `left`, `top`, `right` and `bottom` to the edges to keep. Any you leave out stay at
+  `0`, `0`, `W` and `H`: the whole frame.
+- Names of your own hold values on the way. `if`, `elif`, `else`, comparisons, `and`, `or`,
+  `not`, `+ - * / // %` and `min`, `max`, `abs`, `round` and `int` work as in Python, and
+  nothing else does: no imports, attributes, strings or loops.
+
+The left half of side-by-side video, twice as wide as 16:9:
+
+```python
+is_sbs = (W * 720) / (H * 1280) == 2
+if is_sbs:
+    right = W // 2
+```
+
+A 2560 × 720 frame shows as 1280 × 720, and a 1920 × 1080 frame shows whole. Edges are
+rounded to whole pixels and kept inside the frame. The editor tries the rule on the frame
+on show as you type, and names the line of a mistake. A frame size the rule fails on, say
+by dividing by zero, shows whole while the status bar says why.
+
+A folder's rule is kept in the settings file, not in the folder, so a view-only window can
+crop too and the media folder stays untouched. View > Crop lists the last ten rules used,
+ready for the next folder. Thumbnails always show the whole frame.
 
 ## Looks
 
@@ -122,7 +156,7 @@ the eyes too.
 | A folder's tag set           | `<folder>/.media-tagger/tagset.json`                   |
 | Its tags                     | `<folder>/.media-tagger/tags.jsonl`                    |
 | The same, for a read-only folder | `~/.local/share/media-tagger/workspaces/<hash>/`   |
-| Settings                     | `~/.config/media-tagger/settings.ini`                  |
+| Settings and crop rules      | `~/.config/media-tagger/settings.ini`                  |
 | The tag set new folders get  | `~/.config/media-tagger/default-tagset.json`           |
 | Thumbnails                   | `~/.cache/media-tagger/` (safe to delete)              |
 

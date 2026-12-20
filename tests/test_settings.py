@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from PySide6.QtCore import QByteArray, QSettings
 
+from media_tagger.core.crop import CropRule
 from media_tagger.theme.appearance import Appearance, Backdrop, Density
 from media_tagger.ui.settings import MAX_RECENT, Behavior, Settings
 
@@ -84,3 +86,39 @@ def test_window_state_and_flags_round_trip() -> None:
     again = Settings()
     assert again.window_state("geometry") == QByteArray(b"\x01\x02")
     assert again.window_flag("library", True) is False
+
+
+def test_each_folder_keeps_its_own_crop_rule(tmp_path: Path) -> None:
+    left_half = CropRule("right = W // 2", "Left half")
+    settings = Settings()
+    settings.set_crop_rule(tmp_path / "a", left_half)
+    settings.sync()
+    again = Settings()
+    assert again.crop_rule(tmp_path / "a") == left_half
+    assert again.crop_rule(tmp_path / "b") is None
+    again.set_crop_rule(tmp_path / "a", None)
+    assert again.crop_rule(tmp_path / "a") is None
+    assert not _raw(again).contains("crop/folders")
+
+
+def test_recent_crop_rules_are_newest_first_and_unique_by_text() -> None:
+    settings = Settings()
+    rules = [CropRule(f"right = W // {n}") for n in range(2, MAX_RECENT + 4)]
+    for rule in rules:
+        settings.add_recent_crop_rule(rule)
+    renamed = CropRule(rules[-2].text, "Renamed")
+    settings.add_recent_crop_rule(renamed)
+    recent = settings.recent_crop_rules()
+    assert recent[:2] == [renamed, rules[-1]]
+    assert len(recent) == MAX_RECENT
+    assert [rule.text for rule in recent].count(rules[-2].text) == 1
+
+
+def test_damaged_crop_rules_are_skipped(tmp_path: Path) -> None:
+    settings = Settings()
+    raw = _raw(settings)
+    raw.setValue("crop/folders", json.dumps({str(tmp_path): {"text": "import os"}, "x": 3}))
+    raw.setValue("crop/recent", '[{"text": "right = W // 2"}, "junk", {"text": 7}]')
+    raw.sync()
+    assert settings.crop_rule(tmp_path) is None
+    assert settings.recent_crop_rules() == [CropRule("right = W // 2")]
