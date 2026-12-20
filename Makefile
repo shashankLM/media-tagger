@@ -17,10 +17,10 @@ run: bin  ## Start the app from this checkout
 	bin/media-tagger
 
 install-desktop: bin  ## Add Media Tagger to your app menu, running this checkout
-	bin/media-tagger --install-desktop
+	scripts/install-desktop.sh
 
 uninstall-desktop:  ## Remove Media Tagger from your app menu
-	PYTHONPATH=src $(PYTHON) -P -m media_tagger --uninstall-desktop
+	scripts/install-desktop.sh --remove
 
 deb:  ## Build dist/media-tagger_<version>_<arch>.deb (fresh venv, tests, PyInstaller)
 	packaging/build-deb.sh $(PYTHON)
