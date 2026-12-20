@@ -4,41 +4,63 @@ Tag images and videos at the file level, from the keyboard. Pictures and videos 
 list, and a file can carry several tags. Open a folder and tag nothing, and it is a plain
 viewer: nothing is written until the first tag.
 
+**Contents:** [Install](#install) · [Using it](#using-it) · [Keys](#keys) ·
+[Crop rules](#crop-rules) · [Looks](#looks) · [Where things are kept](#where-things-are-kept) ·
+[Development](#development)
+
 ## Install
 
-It needs Python 3.11+ and PySide6 6.10+. `ffmpeg` on `PATH` is optional: it makes the
-video thumbnails, and playback works without it.
+Pick one way to run it. They all share the same settings and tags, which live in your home
+folder and next to the media rather than with the app
+([Where things are kept](#where-things-are-kept)), so switching or updating loses nothing.
 
-**From this checkout.** Any of these works straight away:
+| Way | Start it with | Needs | How to update |
+| --- | --- | --- | --- |
+| [Run the checkout](#run-the-checkout) | `python main.py` | Python 3.11+ with PySide6 6.10+ | `git pull` |
+| [bin launcher](#bin-launcher) | `bin/media-tagger` | the same, in a conda env or `python3` | `git pull` |
+| [pip install](#pip-install) | `media-tagger` | Python 3.11+ | `git pull`; a copy: `pip install .` again |
+| [System package](#system-package) | `media-tagger` or the app menu | sudo | `make deb`, `sudo apt install --reinstall` |
+
+Any of them can put itself in the app menu: see [App menu entry](#app-menu-entry). `ffmpeg`
+on `PATH` is optional: it makes the video thumbnails, and playback works without it.
+
+### Run the checkout
+
+Any Python with PySide6 runs the app straight from the checkout and installs nothing:
 
 ```bash
-python main.py ~/Pictures          # any Python with PySide6; installs nothing
-scripts/make-bin.sh                # writes bin/media-tagger (git-ignored), then:
+python main.py ~/Pictures
+```
+
+**Update:** `git pull`. The next start runs the new code.
+
+### bin launcher
+
+```bash
+scripts/make-bin.sh                # or: make bin. Writes bin/media-tagger (git-ignored)
 bin/media-tagger ~/Pictures
-python -m pip install -e .         # puts the media-tagger command in that Python
+```
+
+The launcher runs the checkout with the `py311` conda env's Python, or `python3` when there
+is no such env. Give `scripts/make-bin.sh` another env's name, or set
+`MEDIA_TAGGER_PYTHON=/path/to/python`; `make dev` installs PySide6 into that Python.
+
+**Update:** `git pull`. Make the launcher again only to switch it to another Python.
+
+### pip install
+
+```bash
+python -m pip install -e .         # the media-tagger command, linked to the checkout
 media-tagger ~/Pictures
 ```
 
-`scripts/make-bin.sh` (or `make bin`) uses the `py311` conda env, or `python3` when there
-is no such env; give it another env's name, or set `MEDIA_TAGGER_PYTHON=/path/to/python`.
-`pip install .` installs a copy instead of linking to the checkout.
+`python -m pip install .` installs a copy of the code instead of linking to it.
 
-**In the app menu.** In the app, Help > Add Media Tagger to the app menu adds a menu entry
-and the app icon for your user. The entry starts the installation the window runs from
-(main.py, bin/media-tagger, the pip command or the .deb) and offers Media Tagger under
-"Open with" for images and videos; Help > Remove Media Tagger from the app menu takes it
-out again. From a terminal:
+**Update:** `git pull` is enough for the linked (`-e`) install; a copy needs
+`python -m pip install .` again afterwards. When the dependencies in `pyproject.toml`
+change, run the install again either way.
 
-```bash
-scripts/install-desktop.sh         # through bin/media-tagger, made if missing; --remove
-media-tagger --install-desktop     # or: python main.py --install-desktop
-media-tagger --uninstall-desktop
-```
-
-On GNOME under Wayland the dock shows the app's icon once the menu entry exists, since it
-finds the icon through that entry.
-
-**As a system package.**
+### System package
 
 ```bash
 make deb                           # fresh venv, tests, PyInstaller
@@ -49,6 +71,40 @@ The package puts a self-contained bundle (Python, Qt and the app) in `/opt/media
 the `media-tagger` command in `/usr/bin`, and the menu entry. Everything else comes from
 the distribution through the package's dependencies, so build it on the release you
 install it on.
+
+**Update:** `make deb` packages the checked-out code. Get the code you want installed
+(`git pull`, or check out a branch), build again, install over the old package and
+restart the app:
+
+```bash
+make deb
+sudo apt install --reinstall ./dist/media-tagger_0.1.0_amd64.deb
+```
+
+apt skips a package whose version is already installed, hence `--reinstall` while the
+version stays the same. After a version bump (in `pyproject.toml` and
+`src/media_tagger/__init__.py`), a plain `sudo apt install` of the new file upgrades it.
+
+### App menu entry
+
+In the app, Help > Add Media Tagger to the app menu adds a menu entry and the app icon for
+your user, and offers Media Tagger under "Open with" for images and videos. The entry
+starts the installation the window runs from: main.py, bin/media-tagger, the pip command
+or the system package, which also brings its own entry. Help > Remove Media Tagger from
+the app menu takes it out again. From a terminal:
+
+```bash
+scripts/install-desktop.sh         # through bin/media-tagger, made if missing; --remove
+media-tagger --install-desktop     # or: python main.py --install-desktop
+media-tagger --uninstall-desktop
+```
+
+On GNOME under Wayland the dock shows the app's icon once the menu entry exists, since it
+finds the icon through that entry.
+
+**Update:** nothing to do. The entry starts the installation that added it, so updating
+that installation updates what the menu opens. Add it again after moving the checkout, or
+to make the menu start a different installation.
 
 ## Using it
 
