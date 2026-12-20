@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import logging
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from PySide6.QtGui import QImage
+from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -23,6 +24,7 @@ from PySide6.QtWidgets import (
 from pytestqt.logging import QtLoggingPlugin
 from pytestqt.qtbot import QtBot
 
+from media_tagger.core import paths
 from media_tagger.theme import icons
 from media_tagger.theme.appearance import Appearance, Density, Metrics
 from media_tagger.theme.manager import ThemeManager
@@ -158,3 +160,29 @@ def test_changing_back_within_the_pause_cancels_the_change(
     assert theme.appearance.scale == 1.0
     with qtbot.assertNotEmitted(theme.changed, wait=150):
         pass
+
+
+@pytest.mark.gui
+def test_a_glyph_file_that_cannot_be_written_is_an_error(
+    qapp: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(QPixmap, "save", lambda *_args: False)
+    with pytest.raises(OSError, match="couldn't write"):
+        icons.glyph_file("chevron-down", "#336699", 10, tmp_path)
+
+
+@pytest.mark.gui
+def test_arrows_that_cannot_be_written_are_logged(
+    theme: ThemeManager,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    not_a_folder = tmp_path / "cache"
+    not_a_folder.write_text("", encoding="utf-8")
+    monkeypatch.setattr(paths, "cache_dir", lambda: not_a_folder)
+    with caplog.at_level(logging.WARNING):
+        theme.set_appearance(
+            replace(theme.appearance, dark=not theme.appearance.dark), immediate=True
+        )
+    assert "drop-down arrows left out" in caplog.text

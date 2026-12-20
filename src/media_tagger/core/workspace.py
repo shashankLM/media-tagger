@@ -184,8 +184,9 @@ class Workspace:
         self._check_writable()
         if not self._undo:
             return None
-        change = self._undo.pop()
+        change = self._undo[-1]
         self._apply(dict(change.before), record=False)
+        self._undo.pop()
         self._redo.append(change)
         return change
 
@@ -193,8 +194,9 @@ class Workspace:
         self._check_writable()
         if not self._redo:
             return None
-        change = self._redo.pop()
+        change = self._redo[-1]
         self._apply(dict(change.after), record=False)
+        self._redo.pop()
         self._undo.append(change)
         return change
 
@@ -208,8 +210,9 @@ class Workspace:
         """
         self._check_writable()
         removed = set(self.tagset.ids()) - set(tagset.ids())
-        self.tagset = tagset.copy()
-        self.tagset.save(self._ensure_data_dir() / TAGSET_FILE)
+        saved = tagset.copy()
+        saved.save(self._ensure_data_dir() / TAGSET_FILE)
+        self.tagset = saved
         if not removed:
             return None
         stripped = {
@@ -257,8 +260,9 @@ class Workspace:
 
     def _ensure_data_dir(self) -> Path:
         if self._data_dir is None:
-            self._data_dir = create_data_dir(self.root)
-            if not (self._data_dir / TAGSET_FILE).exists():
-                self.tagset.save(self._data_dir / TAGSET_FILE)
-            self._log = TagLog(self._data_dir / LOG_FILE)
+            data_dir = create_data_dir(self.root)
+            if not (data_dir / TAGSET_FILE).exists():
+                self.tagset.save(data_dir / TAGSET_FILE)
+            self._log = TagLog(data_dir / LOG_FILE)
+            self._data_dir = data_dir
         return self._data_dir

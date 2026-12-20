@@ -60,12 +60,31 @@ def test_return_renames_without_closing_the_dialog(qtbot: QtBot, weather: TagSet
     assert weather.tags[1].name == "Night"
 
 
-def test_a_taken_name_is_refused_and_put_back(qtbot: QtBot, weather: TagSet) -> None:
+def test_a_taken_name_is_refused_and_left_to_correct(qtbot: QtBot, weather: TagSet) -> None:
     editor = _editor(qtbot, weather)
     _rename(qtbot, editor, 1, "rain")
     assert _names(editor) == ["Rain", "Night", "Fog"]
-    assert editor._name.text() == "Night"
-    assert editor._error.text()
+    assert editor._name.text() == "rain"
+    assert editor._error.text() == "There's already a tag called “Rain”."
+
+
+def test_save_stays_open_while_the_typed_name_is_refused(qtbot: QtBot, weather: TagSet) -> None:
+    editor = _editor(qtbot, weather)
+    editor._list.setCurrentRow(1)
+    editor._name.setFocus()
+    editor._name.selectAll()
+    qtbot.keyClicks(editor._name, "rain")
+    buttons = editor.findChild(QDialogButtonBox)
+    assert buttons is not None
+    save = buttons.button(QDialogButtonBox.StandardButton.Save)
+    qtbot.mouseClick(save, Qt.MouseButton.LeftButton)
+    assert editor.isVisible()
+    assert editor._error.text() == "There's already a tag called “Rain”."
+    editor._name.selectAll()
+    qtbot.keyClicks(editor._name, "Dark")
+    qtbot.mouseClick(save, Qt.MouseButton.LeftButton)
+    assert editor.result() == QDialog.DialogCode.Accepted
+    assert _names(editor) == ["Rain", "Dark", "Fog"]
 
 
 def test_moving_reorders_and_follows_the_tag(qtbot: QtBot, weather: TagSet) -> None:

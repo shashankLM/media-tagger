@@ -2,28 +2,32 @@
 
 from __future__ import annotations
 
+import errno
 import shutil
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, Qt
 from PySide6.QtGui import QAction
-from PySide6.QtWidgets import QLabel, QMenu
+from PySide6.QtWidgets import QApplication, QDialog, QLabel, QMenu, QSplitter, QToolButton
 from pytestqt.qtbot import QtBot
 
 from media_tagger import desktop
 from media_tagger.core.crop import CropRule
-from media_tagger.core.taglog import Annotation
+from media_tagger.core.taglog import Annotation, TagLog
 from media_tagger.core.tagset import TagSet
 from media_tagger.core.workspace import DATA_DIR_NAME, LOG_FILE, TAGSET_FILE
 from media_tagger.theme.manager import ThemeManager
 from media_tagger.ui.cheatsheet import ShortcutSheet
 from media_tagger.ui.crop_dialog import CropRuleDialog
+from media_tagger.ui.export_dialog import ExportDialog
 from media_tagger.ui.folder_lock import FolderLock
 from media_tagger.ui.library import QuickFilter
 from media_tagger.ui.main_window import MainWindow, human_size
+from media_tagger.ui.preferences import PreferencesDialog
 from media_tagger.ui.settings import Behavior, Settings
+from media_tagger.ui.tagset_editor import TagSetEditor
 
 pytestmark = pytest.mark.gui
 
@@ -133,6 +137,44 @@ def test_copy_previous_gives_this_file_the_last_files_tags(
     window.commands["tag_2"].trigger()
     window.commands["copy_previous"].trigger()
     assert _tags(window, "p1.png") == {"rain", "fog"}
+
+
+def _full_disk(*_args: object) -> None:
+    raise OSError(errno.ENOSPC, "No space left on device")
+
+
+def test_a_copy_that_fails_to_save_is_not_called_already_tagged(
+    qtbot: QtBot, window: MainWindow, photos: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _open(qtbot, window, photos)
+    window.commands["tag_1"].trigger()
+    window.commands["next"].trigger()
+    toasts: list[str] = []
+    monkeypatch.setattr(window.canvas, "toast", lambda text, *_: toasts.append(text))
+    with monkeypatch.context() as patch:
+        patch.setattr(TagLog, "append", _full_disk)
+        window.commands["copy_previous"].trigger()
+    assert toasts == []
+    assert window.statusBar().currentMessage() == (
+        "Couldn't save the tags: No space left on device"
+    )
+    window.commands["copy_previous"].trigger()
+    window.commands["copy_previous"].trigger()
+    assert toasts == ["Copied tags from p0.png", "Already tagged the same"]
+
+
+def test_review_and_next_stays_on_a_file_it_could_not_save(
+    qtbot: QtBot, window: MainWindow, photos: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _open(qtbot, window, photos)
+    with monkeypatch.context() as patch:
+        patch.setattr(TagLog, "append", _full_disk)
+        window.commands["review_next"].trigger()
+    assert window.current is not None and window.current.rel == "p0.png"
+    window.commands["review_next"].trigger()
+    window.commands["previous"].trigger()
+    window.commands["review_next"].trigger()
+    assert window.current is not None and window.current.rel == "p1.png"
 
 
 def test_review_and_next_works_through_a_not_reviewed_filter(
@@ -477,3 +519,133 @@ def test_the_crop_editor_tries_the_rule_on_this_frame_and_applies_it(
     assert (window.canvas.crop.width(), window.canvas.crop.height()) == (64, 24)
     assert Settings().recent_crop_rules() == [CropRule("bottom = H // 2")]
     assert len(_crop_choices(window)) == 2
+
+
+def test_a_panel_shown_again_keeps_its_width(qtbot: QtBot, window: MainWindow) -> None:
+    splitter = window.findChild(QSplitter)
+    assert splitter is not None
+    sizes = splitter.sizes()
+    splitter.setSizes([sizes[0] + 100, sizes[1] - 100, sizes[2]])
+    widths = splitter.sizes()
+    for action_id in ("toggle_library", "focus_mode"):
+        window.commands[action_id].trigger()
+        qtbot.waitUntil(lambda: splitter.sizes()[0] == 0)
+        window.commands[action_id].trigger()
+        assert splitter.sizes() == widths
+
+
+def test_a_missing_path_is_still_reported_once_the_rest_opens(
+    qtbot: QtBot, window: MainWindow, photos: Path, tmp_path: Path
+) -> None:
+    gone = tmp_path / "gone"
+    _open(qtbot, window, photos, gone)
+    assert window.statusBar().currentMessage() == f"Not found: {gone}"
+
+
+def test_notes_about_an_opened_folder_are_said_together(
+    qtbot: QtBot, window: MainWindow, theme: ThemeManager, photos: Path
+) -> None:
+    _open(qtbot, window, photos)
+    window.commands["tag_1"].trigger()
+    with (photos / DATA_DIR_NAME / LOG_FILE).open("a", encoding="utf-8") as log:
+        log.write("not json\n")
+    second = _window(qtbot, theme)
+    _open(qtbot, second, photos)
+    assert (
+        second.statusBar()
+        .currentMessage()
+        .startswith(
+            "Skipped 1 damaged line in the tag log  ·  "
+            "This folder is open in another Media Tagger window"
+        )
+    )
+
+
+def test_a_failing_crop_rule_says_why_only_when_it_is_applied(
+    qtbot: QtBot, window: MainWindow, theme: ThemeManager, photos: Path
+) -> None:
+    Settings().set_crop_rule(photos.resolve(), CropRule("right = W // (W - 64)"))
+    _open(qtbot, window, photos)
+    second = _window(qtbot, theme)
+    _open(qtbot, second, photos)
+    qtbot.waitUntil(lambda: second.canvas.crop_error != "")
+    assert "open in another Media Tagger window" in second.statusBar().currentMessage()
+    assert "Crop failed" in _badges(second)
+    Settings().add_recent_crop_rule(CropRule("right = W // (H - 48)", "Broken"))
+    _crop_choices(second)["Broken"].trigger()
+    assert second.statusBar().currentMessage() == (
+        "The crop rule fails on this frame: Line 1: division by zero"
+    )
+
+
+def _library_texts(window: MainWindow) -> set[str]:
+    return {label.text() for label in window.library.findChildren(QLabel) if label.isVisible()}
+
+
+def test_an_empty_folder_says_it_has_no_media_rather_than_no_folder_open(
+    qtbot: QtBot, window: MainWindow, tmp_path: Path
+) -> None:
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    _open(qtbot, window, empty)
+    assert "No images or videos here" in _library_texts(window)
+    assert "No folder open" not in _library_texts(window)
+
+
+def _tool_button(window: MainWindow, tooltip_start: str) -> QToolButton:
+    return next(
+        button
+        for button in window.findChildren(QToolButton)
+        if button.toolTip().startswith(tooltip_start)
+    )
+
+
+def test_the_tag_set_pencil_is_disabled_in_a_view_only_window(
+    qtbot: QtBot, window: MainWindow, theme: ThemeManager, photos: Path
+) -> None:
+    _open(qtbot, window, photos)
+    assert _tool_button(window, "Edit tag set").isEnabled()
+    second = _window(qtbot, theme)
+    _open(qtbot, second, photos)
+    assert not _tool_button(second, "Edit tag set").isEnabled()
+
+
+def test_key_hints_name_the_keys_bound_now(
+    qtbot: QtBot, window: MainWindow, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert _tool_button(window, "Edit tag set").toolTip() == "Edit tag set (Ctrl+T)"
+    rebound = {"edit_tagset": ["Ctrl+Shift+E"], "review_next": ["Ctrl+Return"], "faster": []}
+    monkeypatch.setattr(PreferencesDialog, "exec", lambda _dialog: 1)
+    monkeypatch.setattr(PreferencesDialog, "overrides", lambda _dialog: rebound)
+    window.commands["preferences"].trigger()
+    assert _tool_button(window, "Edit tag set").toolTip() == "Edit tag set (Ctrl+Shift+E)"
+    hints = {label.text() for label in window.tag_panel.findChildren(QLabel)}
+    assert "No tags yet. Type a name below and press Enter, or press Ctrl+Shift+E." in hints
+    assert window.tag_panel.reviewed.toolTip() == (
+        "Ctrl+Return marks reviewed and moves on; Shift+Return toggles"
+    )
+    assert _tool_button(window, "Playback speed").toolTip() == "Playback speed  ( [  \\ )"
+
+
+@pytest.mark.parametrize(
+    ("action_id", "dialog_type"),
+    [
+        ("edit_tagset", TagSetEditor),
+        ("preferences", PreferencesDialog),
+        ("export", ExportDialog),
+        ("edit_crop", CropRuleDialog),
+    ],
+)
+def test_a_closed_dialog_is_freed(
+    qtbot: QtBot,
+    window: MainWindow,
+    photos: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    action_id: str,
+    dialog_type: type[QDialog],
+) -> None:
+    _open(qtbot, window, photos)
+    monkeypatch.setattr(dialog_type, "exec", lambda _dialog: 0)
+    window.commands[action_id].trigger()
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert window.findChildren(dialog_type) == []

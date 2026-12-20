@@ -152,18 +152,23 @@ class TagSetEditor(QDialog):
     def _show_error(self, message: str) -> None:
         self._error.setText(message)
 
-    def _rename(self) -> None:
+    def _rename(self) -> bool:
+        """Give the selected tag the typed name; False, with the reason shown, if refused.
+
+        A refused name stays in the field to be corrected, so Save can refuse it again
+        rather than closing over an error the user had no time to read.
+        """
         tag = self._selected()
         if tag is None or self._name.text().strip() == tag.name:
-            return
+            return True
         try:
             self._tagset.update(tag.id, name=self._name.text())
         except TagSetError as error:
             self._show_error(str(error))
-            self._name.setText(tag.name)
-            return
+            return False
         self._show_error("")
         self._fill(tag.id)
+        return True
 
     def _describe(self) -> None:
         tag = self._selected()
@@ -206,7 +211,8 @@ class TagSetEditor(QDialog):
             self._fill(tag.id)
 
     def _save(self) -> None:
-        self._rename()
+        if not self._rename():
+            return
         self._describe()
         self._tagset.name = self._set_name.text().strip() or self._original.name
         kept = set(self._tagset.ids())

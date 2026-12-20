@@ -52,7 +52,9 @@ def export_csv(workspace: Workspace, path: Path, *, one_hot: bool = False) -> in
     buffer = io.StringIO()
     writer = csv.writer(buffer, lineterminator="\n")
     if one_hot:
-        columns = [tag.name for tag in workspace.tagset.tags]
+        known = [tag.name for tag in workspace.tagset.tags]
+        unknown = sorted({tag for row in data for tag in row.tags} - set(known))
+        columns = known + unknown
         writer.writerow(["path", "kind", "reviewed", *columns])
         for row in data:
             present = set(row.tags)

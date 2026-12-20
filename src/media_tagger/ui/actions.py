@@ -213,6 +213,10 @@ class Actions:
             keys = overrides.get(action_id, self._specs[action_id].keys)
             action.setShortcuts([QKeySequence(key) for key in keys])
 
+    def key_text(self, action_id: str) -> str:
+        """The first key bound to ``action_id``, as the user sees it; "" for none."""
+        return self._actions[action_id].shortcut().toString(QKeySequence.SequenceFormat.NativeText)
+
     def shortcut_text(self, action_id: str) -> str:
         return ", ".join(
             sequence.toString(QKeySequence.SequenceFormat.NativeText)

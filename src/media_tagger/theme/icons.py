@@ -385,8 +385,9 @@ def glyph_file(name: str, color: QColor | str, size: int, folder: Path) -> Path:
     path = folder / f"{name}-{hex_color}-{size}.png"
     if not path.is_file():
         folder.mkdir(parents=True, exist_ok=True)
-        pixmap(name, color, size, 2.0).save(str(path.with_name(f"{path.stem}@2x.png")), "PNG")
-        pixmap(name, color, size, 1.0).save(str(path), "PNG")
+        for scale, target in ((2.0, path.with_name(f"{path.stem}@2x.png")), (1.0, path)):
+            if not pixmap(name, color, size, scale).save(str(target), "PNG"):
+                raise OSError(f"couldn't write {target}")
     return path
 
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import os
 from pathlib import Path
 
@@ -7,7 +8,7 @@ import pytest
 
 from media_tagger.core import paths
 from media_tagger.core.media import scan
-from media_tagger.core.taglog import Annotation
+from media_tagger.core.taglog import Annotation, TagLog
 from media_tagger.core.tagset import TagSet, TagSetError
 from media_tagger.core.workspace import (
     DATA_DIR_NAME,
@@ -168,10 +169,11 @@ def test_deleting_a_tag_strips_it_everywhere_and_clears_undo(folder: Path) -> No
     assert reopened.annotation("a.jpg").tags == {"rain"}
 
 
-def test_an_unreadable_tag_set_file_is_an_error_not_a_guess(folder: Path) -> None:
+@pytest.mark.parametrize("content", [b"{", b'{"name": "Caf\xe9", "tags": []}'])
+def test_an_unreadable_tag_set_file_is_an_error_not_a_guess(folder: Path, content: bytes) -> None:
     data = folder / DATA_DIR_NAME
     data.mkdir()
-    (data / TAGSET_FILE).write_text("{", encoding="utf-8")
+    (data / TAGSET_FILE).write_bytes(content)
     with pytest.raises(TagSetError):
         _open(folder)
 
@@ -203,3 +205,55 @@ def test_counts_follow_edits_undo_and_tag_deletion(folder: Path) -> None:
     workspace.update_tagset(without_rain)
     assert workspace.counts() == (0, 0)
     assert workspace.tag_counts() == {}
+
+
+def _full_disk(*_args: object) -> None:
+    raise OSError(errno.ENOSPC, "No space left on device")
+
+
+def test_a_failed_first_save_can_be_tried_again(
+    folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace = _open(folder, _tagset())
+    with monkeypatch.context() as patch:
+        patch.setattr(TagSet, "save", _full_disk)
+        with pytest.raises(OSError):
+            workspace.toggle_tag(["a.jpg"], "night")
+    assert workspace.annotation("a.jpg") == Annotation()
+    assert workspace.toggle_tag(["a.jpg"], "night") is not None
+    assert _open(folder).annotation("a.jpg").tags == {"night"}
+
+
+def test_a_tag_set_that_fails_to_save_is_not_taken_on(
+    folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace = _open(folder, _tagset())
+    workspace.toggle_tag(["a.jpg"], "night")
+    trimmed = workspace.tagset.copy()
+    trimmed.remove("night")
+    with monkeypatch.context() as patch:
+        patch.setattr(TagSet, "save", _full_disk)
+        with pytest.raises(OSError):
+            workspace.update_tagset(trimmed)
+    assert workspace.tagset.ids() == ["night", "rain"]
+    assert workspace.annotation("a.jpg").tags == {"night"}
+
+
+def test_an_undo_or_redo_that_fails_to_save_keeps_its_step(
+    folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace = _open(folder, _tagset())
+    workspace.toggle_tag(["a.jpg"], "night")
+    with monkeypatch.context() as patch:
+        patch.setattr(TagLog, "append", _full_disk)
+        with pytest.raises(OSError):
+            workspace.undo()
+    assert (workspace.can_undo, workspace.can_redo) == (True, False)
+    assert workspace.undo() is not None
+    with monkeypatch.context() as patch:
+        patch.setattr(TagLog, "append", _full_disk)
+        with pytest.raises(OSError):
+            workspace.redo()
+    assert (workspace.can_undo, workspace.can_redo) == (False, True)
+    assert workspace.redo() is not None
+    assert workspace.annotation("a.jpg").tags == {"night"}

@@ -8,6 +8,7 @@ with old metrics. Widgets that paint themselves (canvas, list rows, transport) r
 
 from __future__ import annotations
 
+import logging
 from dataclasses import replace
 
 from PySide6.QtCore import QObject, QTimer, Signal
@@ -19,6 +20,8 @@ from media_tagger.theme import icons
 from media_tagger.theme.appearance import Appearance, Metrics
 from media_tagger.theme.palettes import Palette, family
 from media_tagger.theme.qss import stylesheet
+
+log = logging.getLogger(__name__)
 
 #: Zooming with a held Ctrl+= restyles the whole window per step; coalesce them.
 APPLY_DELAY_MS = 40
@@ -114,7 +117,8 @@ class ThemeManager(QObject):
         try:
             down = icons.glyph_file("chevron-down", colors.text_dim, size, folder)
             up = icons.glyph_file("chevron-up", colors.text_dim, size, folder)
-        except OSError:
+        except OSError as error:
+            log.warning("drop-down arrows left out: %s", error)
             return {"arrow_down": "", "arrow_up": ""}
         return {"arrow_down": down.as_posix(), "arrow_up": up.as_posix()}
 
