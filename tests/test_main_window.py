@@ -660,6 +660,23 @@ def test_help_opens_one_user_guide_with_the_keys_bound_now(window: MainWindow) -
     assert "“Next file” moves on without marking it" in guide.text()
 
 
+def test_f1_opens_the_user_guide_and_shift_f1_lists_the_shortcuts(
+    qtbot: QtBot, window: MainWindow
+) -> None:
+    with qtbot.waitActive(window):
+        window.show()
+    qtbot.keyClick(window, Qt.Key.Key_F1)
+    guide = window.findChild(UserGuide)
+    assert guide is not None
+    assert guide.isVisible()
+    with qtbot.waitActive(window):
+        window.activateWindow()
+    qtbot.keyClick(window, Qt.Key.Key_F1, Qt.KeyboardModifier.ShiftModifier)
+    sheet = window.findChild(ShortcutSheet)
+    assert sheet is not None
+    assert sheet.isVisible()
+
+
 @pytest.mark.parametrize(
     ("action_id", "dialog_type"),
     [
