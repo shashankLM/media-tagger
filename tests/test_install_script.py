@@ -1,13 +1,18 @@
-"""scripts/install.sh, as far as it runs offline: where it installs, and --uninstall.
+"""scripts/install.sh, as far as it runs offline: where it installs, its questions, --uninstall.
 
-Installing downloads Qt, so that part is run by hand in a throwaway home instead.
+Installing downloads Qt, so that part is run by hand in a throwaway home instead. The script
+runs in a session of its own, without a terminal, so its questions take their defaults.
 """
 
 from __future__ import annotations
 
 import os
+import shlex
+import shutil
 import subprocess
 from pathlib import Path
+
+import pytest
 
 from media_tagger import update
 from media_tagger.desktop import installed_files
@@ -23,6 +28,7 @@ def _run(*args: str) -> subprocess.CompletedProcess[str]:
         text=True,
         check=False,
         timeout=60,
+        start_new_session=True,
     )
 
 
@@ -36,6 +42,24 @@ def test_unknown_options_are_refused() -> None:
     result = _run("--bogus")
     assert result.returncode == 2
     assert result.stderr.startswith("usage: install.sh")
+
+
+@pytest.mark.skipif(shutil.which("script") is None, reason="script(1) gives it a terminal")
+def test_saying_no_to_the_install_changes_nothing(tmp_path: Path) -> None:
+    result = subprocess.run(
+        ["script", "-qec", f"sh {shlex.quote(str(SCRIPT))}", "/dev/null"],
+        input="n\n",
+        # Were the answer ignored, the clone would fail here rather than reach the network.
+        env={**os.environ, "MEDIA_TAGGER_REPO": str(tmp_path / "no-such-repo")},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stdout
+    assert "Install Media Tagger? [Y/n]" in result.stdout
+    assert "Nothing was changed." in result.stdout
+    assert not update.install_clone().parent.exists()
 
 
 class _UserInstall:

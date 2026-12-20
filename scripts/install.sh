@@ -9,11 +9,15 @@
 # Run it again to update or repair the install; Help > Update Media Tagger… and
 # `media-tagger --update` update it too. --uninstall takes it all away; settings and tags stay.
 #
-# It runs from a clone (scripts/install.sh) or on its own (curl -fsSL <its raw URL> | sh), and
-# installs main of MEDIA_TAGGER_REPO: by default the remote of the clone it runs from, else the
-# GitHub repository. MEDIA_TAGGER_PYTHON names the Python to make the venv with.
+# It runs from a clone (scripts/install.sh) or on its own:
+#   curl -fsSL https://raw.githubusercontent.com/shashankLM/media-tagger/main/scripts/install.sh | sh
+# and installs main of MEDIA_TAGGER_REPO: by default the remote of the clone it runs from, else
+# the GitHub repository. MEDIA_TAGGER_PYTHON names the Python to make the venv with.
 #
-# Usage: install.sh [--uninstall]
+# It asks before changing anything, on the terminal even when it comes through a pipe. With no
+# terminal it takes each question's default; --yes answers yes to all of them.
+#
+# Usage: install.sh [--yes] [--uninstall]
 set -eu
 
 DEFAULT_REPO=https://github.com/shashankLM/media-tagger.git
@@ -41,26 +45,75 @@ die() {
 }
 
 usage() {
-    say "usage: install.sh [--uninstall]"
+    say "usage: install.sh [--yes] [--uninstall]"
     say "Installs Media Tagger for you, without sudo, in $app_dir."
+    say "  --yes        answer yes to every question"
+    say "  --uninstall  remove it; settings and tags stay"
 }
 
 main() {
-    case ${1:-} in
-    "") install_app ;;
-    --uninstall) uninstall_app ;;
-    -h | --help) usage ;;
-    *)
-        usage >&2
-        exit 2
-        ;;
+    action=install_app
+    assume_yes=0
+    for argument in "$@"; do
+        case $argument in
+        --uninstall) action=uninstall_app ;;
+        -y | --yes) assume_yes=1 ;;
+        -h | --help)
+            usage
+            return
+            ;;
+        *)
+            usage >&2
+            exit 2
+            ;;
+        esac
+    done
+    "$action"
+}
+
+# Asks $1 on the terminal and succeeds on yes. $2 (y or n) is the answer to an empty reply,
+# and when there is no terminal to ask on.
+ask() {
+    [ "$assume_yes" = 0 ] || return 0
+    { true </dev/tty; } 2>/dev/null || {
+        [ "$2" = y ]
+        return
+    }
+    case $2 in
+    y) choices="[Y/n]" ;;
+    *) choices="[y/N]" ;;
     esac
+    printf '%s %s ' "$1" "$choices" >/dev/tty
+    read -r answer </dev/tty || answer=""
+    case $answer in
+    [yY]*) return 0 ;;
+    [nN]*) return 1 ;;
+    *) [ "$2" = y ] ;;
+    esac
+}
+
+nothing_changed() {
+    say "Nothing was changed."
+    exit 0
 }
 
 install_app() {
     [ "$(id -u)" != 0 ] || die "run this as yourself, not as root: it installs for whoever runs it"
     command -v git >/dev/null 2>&1 ||
         die "git is needed to get Media Tagger and its updates. Install git, then run this again."
+    if [ -d "$source_dir/.git" ]; then
+        installed=$(git -C "$source_dir" rev-parse --short HEAD 2>/dev/null || say "?")
+        ask "Media Tagger $installed is installed. Update it to the newest $BRANCH?" y ||
+            nothing_changed
+    else
+        repo=${MEDIA_TAGGER_REPO:-$(here_remote || say "$DEFAULT_REPO")}
+        say "This installs Media Tagger for $(id -un), without sudo:"
+        say "  the app and a Python environment for it, in $app_dir"
+        say "  the media-tagger command, in $bin_dir"
+        say "  an entry in the app menu, with its icon"
+        say "It comes from $repo ($BRANCH), and updates itself from there."
+        ask "Install Media Tagger?" y || nothing_changed
+    fi
     get_source
     make_venv
     PYTHONPATH="$source_dir/src" PYTHONDONTWRITEBYTECODE=1 \
@@ -92,7 +145,6 @@ get_source() {
         git -C "$source_dir" checkout --quiet --force -B "$BRANCH" "origin/$BRANCH"
         return
     fi
-    repo=${MEDIA_TAGGER_REPO:-$(here_remote || say "$DEFAULT_REPO")}
     say "Getting $BRANCH from $repo"
     rm -rf "$source_dir"
     mkdir -p "$app_dir"
@@ -139,17 +191,10 @@ find_uv() {
     return 1
 }
 
-# Asks on the terminal, which stays free when this script comes through a pipe, before
-# downloading uv. Prints uv's path; everything else goes to the terminal or stderr.
+# Asks before downloading uv, and prints its path: everything else goes to stderr.
 offer_uv() {
-    { true </dev/tty; } 2>/dev/null || return 1
     say "uv can provide one without sudo: it goes in $bin_dir and keeps Pythons in your home." >&2
-    printf 'Download uv from astral.sh now? [y/N] ' >/dev/tty
-    read -r answer </dev/tty || return 1
-    case $answer in
-    [yY]*) ;;
-    *) return 1 ;;
-    esac
+    ask "Download uv from astral.sh?" n || return 1
     if command -v curl >/dev/null 2>&1; then
         curl -LsSf https://astral.sh/uv/install.sh
     elif command -v wget >/dev/null 2>&1; then
@@ -183,6 +228,7 @@ report() {
 }
 
 uninstall_app() {
+    ask "Remove Media Tagger from $app_dir? Settings and tags stay." y || nothing_changed
     if [ -L "$link" ] && [ "$(readlink -- "$link")" = "$program" ]; then
         rm -f -- "$link"
     fi
