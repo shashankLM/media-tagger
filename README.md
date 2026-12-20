@@ -111,6 +111,7 @@ F1 lists every shortcut. The ones used most:
 | C                             | Edit the folder's crop rule            |
 | Ctrl+= / Ctrl+- / Ctrl+0      | Zoom the whole interface               |
 | Ctrl+Shift+D                  | Dark / light                           |
+| T / Shift+T                   | Next / previous theme                  |
 | Ctrl+[ / Ctrl+]               | Show or hide the file list / tag panel |
 | F / F11                       | Focus mode / full screen               |
 
@@ -150,7 +151,8 @@ Preferences (Ctrl+,) choose the theme, interface zoom, spacing and font. There a
 colour families, each with a dark and a light variant: Graphite (the default), Nord,
 Gruvbox, Solarized, Catppuccin, Everforest, Rosé Pine, Comfort and High contrast. Comfort
 is warm and low in blue, for long sessions; Everforest, Gruvbox and Solarized are soft on
-the eyes too.
+the eyes too. T and Shift+T step through the families, keeping dark or light, and
+Ctrl+Shift+D switches between those.
 
 ## Where things are kept
 

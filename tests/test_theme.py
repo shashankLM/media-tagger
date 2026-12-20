@@ -186,3 +186,13 @@ def test_arrows_that_cannot_be_written_are_logged(
             replace(theme.appearance, dark=not theme.appearance.dark), immediate=True
         )
     assert "drop-down arrows left out" in caplog.text
+
+
+@pytest.mark.gui
+def test_cycling_steps_through_the_families_and_wraps(theme: ThemeManager) -> None:
+    keys = list(FAMILIES)
+    theme.set_appearance(replace(theme.appearance, family=keys[-1], dark=False), immediate=True)
+    theme.cycle_family(1)
+    assert (theme.appearance.family, theme.appearance.dark) == (keys[0], False)
+    theme.cycle_family(-1)
+    assert theme.appearance.family == keys[-1]

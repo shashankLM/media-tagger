@@ -100,6 +100,8 @@ MENUS: tuple[tuple[str, tuple[Entry, ...]], ...] = (
             Spec("ui_zoom_reset", "Reset interface size", ("Ctrl+0",)),
             SEPARATOR,
             Spec("toggle_dark", "Switch dark / light", ("Ctrl+Shift+D",)),
+            Spec("next_theme", "Next theme", ("T",)),
+            Spec("previous_theme", "Previous theme", ("Shift+T",)),
             Submenu("themes", "Theme"),
         ),
     ),
