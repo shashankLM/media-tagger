@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>media-tagger</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <name>Media Tagger</name>
+  <summary>Tag images and videos at the file level, or just view them</summary>
+  <description>
+    <p>
+      Media Tagger opens a folder of pictures and videos side by side and puts tags on
+      whole files, from the keyboard. With no tags it is a plain viewer.
+    </p>
+    <ul>
+      <li>Number keys toggle tags, and a file can have several</li>
+      <li>Arrow keys step through a video one frame at a time</li>
+      <li>Tags are kept in a small folder beside the media; the media is never changed</li>
+      <li>Exports to CSV, JSON, or a folder of links per tag</li>
+      <li>Light, dark and easy-on-the-eyes themes, and the whole interface zooms</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">media-tagger.desktop</launchable>
+  <provides>
+    <binary>media-tagger</binary>
+  </provides>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-12-20"/>
+  </releases>
+</component>

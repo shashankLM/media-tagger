@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Media Tagger
+GenericName=Image and Video Tagger
+Comment=Tag images and videos at the file level, or just view them
+Exec=@EXEC@ %F
+Icon=media-tagger
+Terminal=false
+Categories=Graphics;Viewer;Qt;
+Keywords=tag;label;annotate;dataset;classify;photo;picture;video;viewer;
+MimeType=@MIME_TYPES@
+StartupNotify=true
+StartupWMClass=media-tagger

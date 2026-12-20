@@ -1,0 +1,381 @@
+"""The main window end to end: opening, navigating, tagging, review, undo and view-only."""
+
+from __future__ import annotations
+
+import shutil
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QLabel
+from pytestqt.qtbot import QtBot
+
+from media_tagger.core.taglog import Annotation
+from media_tagger.core.tagset import TagSet
+from media_tagger.core.workspace import DATA_DIR_NAME, LOG_FILE, TAGSET_FILE
+from media_tagger.theme.manager import ThemeManager
+from media_tagger.ui.cheatsheet import ShortcutSheet
+from media_tagger.ui.folder_lock import FolderLock
+from media_tagger.ui.library import QuickFilter
+from media_tagger.ui.main_window import MainWindow, human_size
+from media_tagger.ui.settings import Behavior, Settings
+
+pytestmark = pytest.mark.gui
+
+
+def _window(qtbot: QtBot, theme: ThemeManager) -> MainWindow:
+    window = MainWindow(theme, Settings())
+    qtbot.addWidget(window)
+    with qtbot.waitActive(window):
+        window.show()
+        window.activateWindow()
+    return window
+
+
+@pytest.fixture
+def window(qtbot: QtBot, theme: ThemeManager, weather: TagSet) -> MainWindow:
+    return _window(qtbot, theme)
+
+
+def _open(qtbot: QtBot, window: MainWindow, *paths: Path) -> None:
+    with qtbot.waitSignal(window.open_finished, timeout=10_000):
+        window.open_paths(list(paths))
+
+
+def _tags(window: MainWindow, rel: str) -> set[str]:
+    assert window.workspace is not None
+    return set(window.workspace.annotation(rel).tags)
+
+
+def test_opening_a_folder_shows_its_first_file(
+    qtbot: QtBot, window: MainWindow, photos: Path
+) -> None:
+    _open(qtbot, window, photos)
+    assert window.workspace is not None
+    assert [item.rel for item in window.workspace.items] == [f"p{i}.png" for i in range(6)]
+    assert window.current is not None and window.current.rel == "p0.png"
+    assert window.windowTitle().startswith("photos")
+    qtbot.waitUntil(lambda: window.canvas.image is not None)
+
+
+def test_opening_one_file_shows_its_folder_at_that_file(
+    qtbot: QtBot, window: MainWindow, photos: Path
+) -> None:
+    _open(qtbot, window, photos / "p3.png")
+    assert window.workspace is not None and len(window.workspace.items) == 6
+    assert window.current is not None and window.current.rel == "p3.png"
+
+
+def test_a_folder_without_media_says_so(qtbot: QtBot, window: MainWindow, tmp_path: Path) -> None:
+    (tmp_path / "notes.txt").write_text("not media")
+    _open(qtbot, window, tmp_path)
+    assert window.current is None
+    assert window.canvas.message == "No images or videos here"
+
+
+def test_number_keys_toggle_tags_on_the_current_file(
+    qtbot: QtBot, window: MainWindow, photos: Path
+) -> None:
+    _open(qtbot, window, photos)
+    qtbot.keyClick(window.library.view, Qt.Key.Key_1)
+    qtbot.keyClick(window.library.view, Qt.Key.Key_3)
+    assert _tags(window, "p0.png") == {"rain", "fog"}
+    qtbot.keyClick(window.library.view, Qt.Key.Key_1)
+    assert _tags(window, "p0.png") == {"fog"}
+
+
+def test_keys_past_the_last_tag_do_nothing(qtbot: QtBot, window: MainWindow, photos: Path) -> None:
+    _open(qtbot, window, photos)
+    assert window.commands["tag_3"].isVisible()
+    assert not window.commands["tag_4"].isVisible()
+    qtbot.keyClick(window.library.view, Qt.Key.Key_4)
+    assert _tags(window, "p0.png") == set()
+
+
+def test_a_selection_is_tagged_together_and_undone_together(
+    qtbot: QtBot, window: MainWindow, photos: Path
+) -> None:
+    _open(qtbot, window, photos)
+    window.commands["extend_next"].trigger()
+    window.commands["extend_next"].trigger()
+    assert window.library.selected_rels() == ["p0.png", "p1.png", "p2.png"]
+    window.commands["tag_2"].trigger()
+    assert all(_tags(window, f"p{i}.png") == {"night"} for i in range(3))
+    window.commands["undo"].trigger()
+    assert all(_tags(window, f"p{i}.png") == set() for i in range(3))
+    window.commands["redo"].trigger()
+    assert all(_tags(window, f"p{i}.png") == {"night"} for i in range(3))
+
+
+def test_undo_goes_back_to_the_file_it_changes(
+    qtbot: QtBot, window: MainWindow, photos: Path
+) -> None:
+    _open(qtbot, window, photos)
+    window.commands["tag_1"].trigger()
+    window.commands["next"].trigger()
+    window.commands["undo"].trigger()
+    assert window.current is not None and window.current.rel == "p0.png"
+    assert _tags(window, "p0.png") == set()
+
+
+def test_copy_previous_gives_this_file_the_last_files_tags(
+    qtbot: QtBot, window: MainWindow, photos: Path
+) -> None:
+    _open(qtbot, window, photos)
+    window.commands["tag_1"].trigger()
+    window.commands["tag_3"].trigger()
+    window.commands["next"].trigger()
+    window.commands["tag_2"].trigger()
+    window.commands["copy_previous"].trigger()
+    assert _tags(window, "p1.png") == {"rain", "fog"}
+
+
+def test_review_and_next_works_through_a_not_reviewed_filter(
+    qtbot: QtBot, window: MainWindow, photos: Path
+) -> None:
+    _open(qtbot, window, photos)
+    library = window.library
+    library.quick.setCurrentIndex(library.quick.findData(QuickFilter.UNREVIEWED))
+    window.commands["review_next"].trigger()
+    window.commands["review_next"].trigger()
+    assert window.workspace is not None
+    assert window.workspace.annotation("p0.png") == Annotation(reviewed=True)
+    assert window.current is not None and window.current.rel == "p2.png"
+    assert "p0.png" not in library.rels_from(0)
+    assert library.row_count() == 4
+
+
+def test_tagging_does_not_hide_the_file_on_screen(
+    qtbot: QtBot, window: MainWindow, photos: Path
+) -> None:
+    _open(qtbot, window, photos)
+    library = window.library
+    library.quick.setCurrentIndex(library.quick.findData(QuickFilter.UNTAGGED))
+    window.commands["tag_1"].trigger()
+    assert library.current_rel() == "p0.png"
+    window.commands["next"].trigger()
+    assert list(library.rels_from(0)) == [f"p{i}.png" for i in range(1, 6)]
+
+
+def test_view_only_blocks_every_edit(qtbot: QtBot, window: MainWindow, photos: Path) -> None:
+    _open(qtbot, window, photos)
+    window.commands["lock"].setChecked(True)
+    qtbot.keyClick(window.library.view, Qt.Key.Key_1)
+    window.add_tag("Snow")
+    window.commands["review_next"].trigger()
+    assert window.workspace is not None
+    assert window.workspace.annotation("p0.png") == Annotation()
+    assert [tag.name for tag in window.workspace.tagset] == ["Rain", "Night", "Fog"]
+    assert window.workspace.data_dir is None
+    window.commands["lock"].setChecked(False)
+    qtbot.keyClick(window.library.view, Qt.Key.Key_1)
+    assert _tags(window, "p0.png") == {"rain"}
+
+
+def test_adding_a_tag_puts_it_on_the_file_and_reuses_names(
+    qtbot: QtBot, window: MainWindow, photos: Path
+) -> None:
+    _open(qtbot, window, photos)
+    window.add_tag("Snow")
+    window.add_tag("rain")
+    assert window.workspace is not None
+    assert [tag.name for tag in window.workspace.tagset] == ["Rain", "Night", "Fog", "Snow"]
+    assert _tags(window, "p0.png") == {"snow", "rain"}
+    assert window.commands["tag_4"].isVisible()
+    assert window.commands["tag_4"].text() == "Snow"
+
+
+def test_return_in_the_add_field_adds_a_tag_instead_of_reviewing(
+    qtbot: QtBot, window: MainWindow, photos: Path
+) -> None:
+    _open(qtbot, window, photos)
+    field = window.tag_panel.add_edit
+    field.setFocus()
+    qtbot.keyClicks(field, "Dusk")
+    qtbot.keyClick(field, Qt.Key.Key_Return)
+    assert window.workspace is not None
+    assert window.workspace.annotation("p0.png") == Annotation(frozenset({"dusk"}))
+    assert window.current is not None and window.current.rel == "p0.png"
+
+
+def test_right_arrow_on_a_picture_moves_to_the_next_file(
+    qtbot: QtBot, window: MainWindow, photos: Path
+) -> None:
+    _open(qtbot, window, photos)
+    qtbot.keyClick(window.library.view, Qt.Key.Key_Right)
+    assert window.current is not None and window.current.rel == "p1.png"
+    qtbot.keyClick(window.library.view, Qt.Key.Key_Left)
+    assert window.current is not None and window.current.rel == "p0.png"
+
+
+def test_next_unreviewed_skips_reviewed_files(
+    qtbot: QtBot, window: MainWindow, photos: Path
+) -> None:
+    _open(qtbot, window, photos)
+    assert window.workspace is not None
+    window.workspace.set_reviewed(["p1.png", "p2.png"], True)
+    window.commands["next_unreviewed"].trigger()
+    assert window.current is not None and window.current.rel == "p3.png"
+
+
+def _badges(window: MainWindow) -> list[str]:
+    return [label.text() for label in window.statusBar().findChildren(QLabel) if label.isVisible()]
+
+
+def test_a_second_window_on_the_same_folder_is_view_only(
+    qtbot: QtBot, window: MainWindow, theme: ThemeManager, photos: Path
+) -> None:
+    _open(qtbot, window, photos)
+    window.commands["tag_1"].trigger()
+    data = photos / DATA_DIR_NAME
+    before = {name: (data / name).read_bytes() for name in (LOG_FILE, TAGSET_FILE)}
+    second = _window(qtbot, theme)
+    _open(qtbot, second, photos)
+    assert second.workspace is not None and second.workspace.read_only
+    assert _tags(second, "p0.png") == {"rain"}
+    note = second.statusBar().currentMessage()
+    assert "open in another Media Tagger window" in note and "press F5" in note
+    assert "View only · open in another window" in _badges(second)
+    second.commands["lock"].setChecked(True)
+    second.commands["lock"].setChecked(False)
+    for action_id in ("tag_2", "clear_tags", "review_next", "undo", "new_tag", "edit_tagset"):
+        assert not second.commands[action_id].isEnabled(), action_id
+    qtbot.keyClick(second.library.view, Qt.Key.Key_2)
+    second.add_tag("Snow")
+    assert {name: (data / name).read_bytes() for name in before} == before
+    assert window.workspace is not None and not window.workspace.read_only
+
+
+def test_reload_takes_over_once_the_other_window_closes(
+    qtbot: QtBot, window: MainWindow, theme: ThemeManager, photos: Path
+) -> None:
+    second = _window(qtbot, theme)
+    _open(qtbot, window, photos)
+    _open(qtbot, second, photos)
+    window.commands["tag_1"].trigger()
+    window.close()
+    with qtbot.waitSignal(second.open_finished, timeout=10_000):
+        second.commands["reload"].trigger()
+    assert second.workspace is not None and not second.workspace.read_only
+    assert "View only · open in another window" not in _badges(second)
+    assert _tags(second, "p0.png") == {"rain"}
+    second.commands["tag_2"].trigger()
+    assert _tags(second, "p0.png") == {"rain", "night"}
+
+
+def test_windows_on_different_folders_both_edit_and_switching_lets_go(
+    qtbot: QtBot, window: MainWindow, theme: ThemeManager, photos: Path, tmp_path: Path
+) -> None:
+    other = tmp_path / "other"
+    other.mkdir()
+    shutil.copy(photos / "p0.png", other / "q0.png")
+    _open(qtbot, window, photos)
+    _open(qtbot, window, other)
+    second = _window(qtbot, theme)
+    _open(qtbot, second, photos)
+    window.commands["tag_1"].trigger()
+    second.commands["tag_1"].trigger()
+    assert _tags(window, "q0.png") == {"rain"}
+    assert _tags(second, "p0.png") == {"rain"}
+
+
+def test_closing_a_window_lets_its_folder_go(
+    qtbot: QtBot, window: MainWindow, photos: Path
+) -> None:
+    _open(qtbot, window, photos)
+    assert FolderLock.acquire(photos) is None
+    window.close()
+    lock = FolderLock.acquire(photos)
+    assert lock is not None
+    lock.release()
+
+
+def test_reload_keeps_the_current_file(qtbot: QtBot, window: MainWindow, photos: Path) -> None:
+    _open(qtbot, window, photos)
+    window.library.set_current("p4.png")
+    with qtbot.waitSignal(window.open_finished, timeout=10_000):
+        window.commands["reload"].trigger()
+    assert window.current is not None and window.current.rel == "p4.png"
+
+
+def test_tags_survive_reopening_the_folder(qtbot: QtBot, window: MainWindow, photos: Path) -> None:
+    _open(qtbot, window, photos)
+    window.commands["tag_2"].trigger()
+    window.commands["toggle_reviewed"].trigger()
+    _open(qtbot, window, photos)
+    assert window.workspace is not None
+    assert window.workspace.annotation("p0.png") == Annotation(frozenset({"night"}), True)
+    assert window.workspace.counts() == (1, 1)
+
+
+def test_hidden_panels_stay_hidden_next_time(
+    qtbot: QtBot, window: MainWindow, theme: ThemeManager
+) -> None:
+    window.commands["toggle_library"].setChecked(False)
+    assert window.library.isHidden()
+    window.close()
+    again = _window(qtbot, theme)
+    assert not again.commands["toggle_library"].isChecked()
+    assert again.library.isHidden()
+
+
+def test_focus_mode_hides_everything_but_the_media_and_escape_leaves_it(
+    qtbot: QtBot, window: MainWindow
+) -> None:
+    window.commands["focus_mode"].setChecked(True)
+    assert window.library.isHidden() and window.tag_panel.isHidden()
+    assert window.menuBar().isHidden()
+    qtbot.keyClick(window.canvas, Qt.Key.Key_Escape)
+    assert not window.commands["focus_mode"].isChecked()
+    assert not window.library.isHidden() and not window.menuBar().isHidden()
+
+
+def test_interface_zoom_is_remembered(
+    qtbot: QtBot, window: MainWindow, theme: ThemeManager
+) -> None:
+    window.commands["ui_zoom_in"].trigger()
+    qtbot.waitUntil(lambda: theme.metrics.scale == 1.1)
+    assert Settings().appearance().scale == 1.1
+
+
+def test_the_shortcut_sheet_names_tags_and_follows_rebinding(
+    qtbot: QtBot, window: MainWindow, photos: Path
+) -> None:
+    _open(qtbot, window, photos)
+    sheet = ShortcutSheet(window.commands, window)
+
+    def keys_of(command: str) -> str:
+        # In plain text each table cell is a line: the keys, then what they do.
+        lines = sheet.text().splitlines()
+        return lines[lines.index(command) - 1]
+
+    assert keys_of("Rain") == "1"
+    assert keys_of("Fog") == "3"
+    assert "Tag 4" not in sheet.text()
+    window.commands.apply_shortcuts({"next": ["J"]})
+    sheet.refresh()
+    assert keys_of("Next file") == "J"
+
+
+def test_sizes_read_like_a_file_manager() -> None:
+    assert human_size(512) == "512 bytes"
+    assert human_size(2048) == "2.0 KB"
+    assert human_size(5 * 1024**3) == "5.0 GB"
+
+
+@pytest.mark.video
+def test_right_arrow_on_a_video_steps_one_frame(
+    qtbot: QtBot, theme: ThemeManager, weather: TagSet, photos: Path, numbered_clip: Path
+) -> None:
+    settings = Settings()
+    settings.set_behavior(replace(Behavior(), autoplay=False))
+    shutil.copy(numbered_clip, photos / "zz-clip.mp4")
+    window = _window(qtbot, theme)
+    _open(qtbot, window, photos / "zz-clip.mp4")
+    player = window._player
+    qtbot.waitUntil(lambda: player.frame_index >= 0, timeout=10_000)
+    start = player.frame_index
+    qtbot.keyClick(window.library.view, Qt.Key.Key_Right)
+    qtbot.waitUntil(lambda: player.frame_index == start + 1, timeout=5_000)
+    assert window.current is not None and window.current.rel == "zz-clip.mp4"

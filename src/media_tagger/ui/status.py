@@ -1,0 +1,50 @@
+"""The status bar: progress counts, canvas zoom, interface size and view-only state."""
+
+from __future__ import annotations
+
+from PySide6.QtWidgets import QLabel, QStatusBar, QWidget
+
+from media_tagger.ui.text import plural
+
+MESSAGE_MS = 4000
+
+
+class StatusBar(QStatusBar):
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setSizeGripEnabled(False)
+        self._location = QLabel()
+        self._counts = QLabel()
+        self._zoom = QLabel()
+        self._scale = QLabel()
+        self._lock = QLabel("View only")
+        for label in (self._location, self._counts, self._zoom, self._scale, self._lock):
+            self.addPermanentWidget(label)
+        self._location.hide()
+        self._scale.hide()
+        self._lock.hide()
+
+    def say(self, message: str) -> None:
+        self.showMessage(message, MESSAGE_MS)
+
+    def set_counts(self, total: int, tagged: int, reviewed: int) -> None:
+        self._counts.setText(
+            f"{plural(total, 'file')} · {tagged} tagged · {reviewed} reviewed" if total else ""
+        )
+
+    def set_zoom(self, text: str) -> None:
+        self._zoom.setText(text)
+
+    def set_ui_scale(self, scale: float) -> None:
+        self._scale.setText(f"Interface {round(scale * 100)}%")
+        self._scale.setVisible(round(scale, 2) != 1.0)
+
+    def set_locked(self, locked: bool, why: str = "") -> None:
+        """Show the view-only badge, naming ``why`` when it isn't the user's own choice."""
+        self._lock.setText(f"View only · {why}" if why else "View only")
+        self._lock.setVisible(locked)
+
+    def set_location(self, text: str, detail: str = "") -> None:
+        self._location.setText(text)
+        self._location.setToolTip(detail)
+        self._location.setVisible(bool(text))

@@ -1,0 +1,264 @@
+"""A workspace: one opened folder's media, tag set and tag state.
+
+**Nothing is written until something changes.** Opening a folder to look at it leaves no
+trace; the data folder appears with the first tag or tag-set edit. That is what lets the
+same app serve as a plain viewer.
+
+**Where the data lives.** In ``<root>/.media-tagger/`` when the folder is writable, so tags
+travel with the media. A read-only folder (a mounted archive, someone else's share) falls
+back to ``<XDG data>/media-tagger/workspaces/<hash of root>/``, with a ``root.txt`` naming
+the folder it belongs to. If both exist, the one beside the media wins.
+
+**Write, then remember.** Every edit is appended to the log before the in-memory state
+changes, so a failed write (a full disk) leaves memory agreeing with what is on disk.
+
+**Counts are kept, not recounted.** The window shows per-tag and progress counts after
+every key press; recounting 100 000 files each time would make held keys stutter.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
+from pathlib import Path
+
+from media_tagger.core import paths
+from media_tagger.core.media import MediaItem
+from media_tagger.core.taglog import EMPTY, Annotation, TagLog, read
+from media_tagger.core.tagset import TagSet
+
+DATA_DIR_NAME = ".media-tagger"
+TAGSET_FILE = "tagset.json"
+LOG_FILE = "tags.jsonl"
+UNDO_LIMIT = 500
+
+
+@dataclass(frozen=True, slots=True)
+class Change:
+    """One gesture: every file it touched, with its state before and after."""
+
+    before: Mapping[str, Annotation]
+    after: Mapping[str, Annotation]
+
+    @property
+    def paths(self) -> list[str]:
+        return list(self.after)
+
+
+def find_data_dir(root: Path) -> Path | None:
+    for candidate in (root / DATA_DIR_NAME, _fallback_dir(root)):
+        if candidate.is_dir():
+            return candidate
+    return None
+
+
+def create_data_dir(root: Path) -> Path:
+    local = root / DATA_DIR_NAME
+    try:
+        local.mkdir(exist_ok=True)
+    except OSError:
+        fallback = _fallback_dir(root)
+        fallback.mkdir(parents=True, exist_ok=True)
+        (fallback / "root.txt").write_text(f"{root}\n", encoding="utf-8")
+        return fallback
+    return local
+
+
+def _fallback_dir(root: Path) -> Path:
+    return paths.data_dir() / "workspaces" / paths.folder_key(root)
+
+
+class ReadOnlyError(RuntimeError):
+    """A write to a workspace opened read-only."""
+
+
+class Workspace:
+    def __init__(
+        self,
+        root: Path,
+        items: Sequence[MediaItem],
+        tagset: TagSet,
+        annotations: dict[str, Annotation],
+        data_dir: Path | None,
+        skipped_lines: int = 0,
+        *,
+        read_only: bool = False,
+    ) -> None:
+        self.root = root
+        #: Refuse every write: another window is editing this folder from its own copy.
+        self.read_only = read_only
+        self.items: tuple[MediaItem, ...] = tuple(items)
+        self.tagset = tagset
+        self.skipped_lines = skipped_lines
+        self._annotations = annotations
+        self._by_rel = {item.rel: item for item in self.items}
+        self._tag_counts: Counter[str] = Counter()
+        self._tagged = self._reviewed = 0
+        for item in self.items:
+            self._count(self.annotation(item.rel), 1)
+        self._data_dir = data_dir
+        self._log = TagLog(data_dir / LOG_FILE) if data_dir is not None else None
+        self._undo: list[Change] = []
+        self._redo: list[Change] = []
+
+    @classmethod
+    def open(
+        cls,
+        root: Path,
+        items: Sequence[MediaItem],
+        default_tagset: TagSet | None = None,
+        *,
+        read_only: bool = False,
+    ) -> Workspace:
+        """Load the folder's tag data if it has any; otherwise start from ``default_tagset``.
+
+        Raises ``TagSetError`` when the folder's tag set file exists but is unreadable:
+        guessing would mean silently tagging against the wrong set. A ``read_only``
+        workspace raises ``ReadOnlyError`` on any write.
+        """
+        root = root.resolve()
+        data_dir = find_data_dir(root)
+        tagset = default_tagset.copy() if default_tagset is not None else TagSet()
+        if data_dir is None:
+            return cls(root, items, tagset, {}, None, read_only=read_only)
+        if (data_dir / TAGSET_FILE).exists():
+            tagset = TagSet.load(data_dir / TAGSET_FILE)
+        folded = read(data_dir / LOG_FILE)
+        return cls(
+            root, items, tagset, folded.annotations, data_dir, folded.skipped, read_only=read_only
+        )
+
+    @property
+    def data_dir(self) -> Path | None:
+        """Where the tag data is kept, or None while nothing has been written."""
+        return self._data_dir
+
+    @property
+    def uses_fallback(self) -> bool:
+        return self._data_dir is not None and self._data_dir != self.root / DATA_DIR_NAME
+
+    def item(self, rel: str) -> MediaItem | None:
+        return self._by_rel.get(rel)
+
+    def annotation(self, rel: str) -> Annotation:
+        return self._annotations.get(rel, EMPTY)
+
+    def counts(self) -> tuple[int, int]:
+        """(tagged, reviewed) among the files in this workspace."""
+        return self._tagged, self._reviewed
+
+    def tag_counts(self) -> Counter[str]:
+        """Files per tag among the files in this workspace; tags on no file are left out."""
+        return +self._tag_counts
+
+    def toggle_tag(self, rels: Sequence[str], tag_id: str) -> Change | None:
+        """Add ``tag_id`` to every file in ``rels``, or remove it if they all have it already."""
+        current = {rel: self.annotation(rel) for rel in rels}
+        add = not all(tag_id in a.tags for a in current.values())
+        return self._apply(
+            {
+                rel: replace(a, tags=a.tags | {tag_id} if add else a.tags - {tag_id})
+                for rel, a in current.items()
+            }
+        )
+
+    def set_tags(self, rels: Iterable[str], tags: frozenset[str]) -> Change | None:
+        return self._apply({rel: replace(self.annotation(rel), tags=tags) for rel in rels})
+
+    def clear_tags(self, rels: Iterable[str]) -> Change | None:
+        return self.set_tags(rels, frozenset())
+
+    def set_reviewed(self, rels: Iterable[str], reviewed: bool) -> Change | None:
+        return self._apply({rel: replace(self.annotation(rel), reviewed=reviewed) for rel in rels})
+
+    @property
+    def can_undo(self) -> bool:
+        return bool(self._undo)
+
+    @property
+    def can_redo(self) -> bool:
+        return bool(self._redo)
+
+    def undo(self) -> Change | None:
+        self._check_writable()
+        if not self._undo:
+            return None
+        change = self._undo.pop()
+        self._apply(dict(change.before), record=False)
+        self._redo.append(change)
+        return change
+
+    def redo(self) -> Change | None:
+        self._check_writable()
+        if not self._redo:
+            return None
+        change = self._redo.pop()
+        self._apply(dict(change.after), record=False)
+        self._undo.append(change)
+        return change
+
+    def update_tagset(self, tagset: TagSet) -> Change | None:
+        """Save ``tagset`` as this workspace's set.
+
+        A tag the new set no longer has is removed from every file, so the data never
+        refers to tags nobody can see, and so re-creating a tag with the same name starts
+        it empty. That also clears undo history, which could otherwise bring the deleted
+        tag back onto files.
+        """
+        self._check_writable()
+        removed = set(self.tagset.ids()) - set(tagset.ids())
+        self.tagset = tagset.copy()
+        self.tagset.save(self._ensure_data_dir() / TAGSET_FILE)
+        if not removed:
+            return None
+        stripped = {
+            rel: replace(a, tags=a.tags - removed)
+            for rel, a in self._annotations.items()
+            if a.tags & removed
+        }
+        change = self._apply(stripped, record=False)
+        self._undo.clear()
+        self._redo.clear()
+        return change
+
+    def _apply(self, after: Mapping[str, Annotation], *, record: bool = True) -> Change | None:
+        self._check_writable()
+        before = {rel: self.annotation(rel) for rel in after}
+        changed = {rel: a for rel, a in after.items() if a != before[rel]}
+        if not changed:
+            return None
+        self._ensure_data_dir()
+        assert self._log is not None
+        self._log.append(changed)
+        for rel, annotation in changed.items():
+            if rel in self._by_rel:
+                self._count(before[rel], -1)
+                self._count(annotation, 1)
+            if annotation.is_empty:
+                self._annotations.pop(rel, None)
+            else:
+                self._annotations[rel] = annotation
+        change = Change({rel: before[rel] for rel in changed}, changed)
+        if record:
+            self._undo.append(change)
+            del self._undo[:-UNDO_LIMIT]
+            self._redo.clear()
+        return change
+
+    def _check_writable(self) -> None:
+        if self.read_only:
+            raise ReadOnlyError(f"{self.root} is open read-only")
+
+    def _count(self, annotation: Annotation, sign: int) -> None:
+        self._tag_counts.update(dict.fromkeys(annotation.tags, sign))
+        self._tagged += sign * bool(annotation.tags)
+        self._reviewed += sign * annotation.reviewed
+
+    def _ensure_data_dir(self) -> Path:
+        if self._data_dir is None:
+            self._data_dir = create_data_dir(self.root)
+            if not (self._data_dir / TAGSET_FILE).exists():
+                self.tagset.save(self._data_dir / TAGSET_FILE)
+            self._log = TagLog(self._data_dir / LOG_FILE)
+        return self._data_dir
