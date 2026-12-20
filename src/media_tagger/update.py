@@ -110,8 +110,7 @@ def detect() -> Installation:
         return Installation(Method.CHECKOUT, root)
     prefix = Path(sys.prefix)
     if (prefix / RECORD_NAME).is_file():
-        clone, commit = read_record(prefix) or (None, None)
-        return Installation(Method.USER_INSTALL, clone, commit)
+        return read_record(prefix) or Installation(Method.USER_INSTALL)
     return Installation(Method.OTHER)
 
 
@@ -120,20 +119,20 @@ def install_clone() -> Path:
     return paths.data_dir() / "source"
 
 
-def read_record(prefix: Path) -> tuple[Path, str] | None:
-    """The clone and commit recorded for the user install in ``prefix``, if readable."""
+def read_record(prefix: Path) -> Installation | None:
+    """The user install recorded in ``prefix``, if its record is readable."""
     try:
         record = json.loads((prefix / RECORD_NAME).read_text(encoding="utf-8"))
         clone, commit = record["clone"], record["commit"]
     except (OSError, ValueError, KeyError, TypeError):
         return None
     if isinstance(clone, str) and isinstance(commit, str) and clone and commit:
-        return Path(clone), commit
+        return Installation(Method.USER_INSTALL, Path(clone), commit)
     return None
 
 
-def write_record(prefix: Path, clone: Path, commit: str) -> None:
-    record = {"clone": str(clone), "commit": commit}
+def write_record(prefix: Path, installation: Installation) -> None:
+    record = {"clone": str(installation.clone), "commit": installation.installed}
     write_text_atomic(prefix / RECORD_NAME, json.dumps(record, indent=2) + "\n")
 
 
@@ -234,7 +233,7 @@ def install(clone: Path, commit: str = "HEAD", *, quiet: bool = False) -> str:
         with zipfile.ZipFile(archive) as files:
             files.extractall(source)
         _pip_install(source, quiet=quiet)
-    write_record(Path(sys.prefix), clone, sha)
+    write_record(Path(sys.prefix), Installation(Method.USER_INSTALL, clone, sha))
     return sha
 
 

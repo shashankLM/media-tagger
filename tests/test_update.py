@@ -107,9 +107,9 @@ def pip(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, str]]:
 def user_install(remote: Remote, venv: Path, pip: list[dict[str, str]]) -> Installation:
     clone = remote.clone(update.install_clone())
     update.install(clone)
-    record = update.read_record(venv)
-    assert record is not None
-    return Installation(Method.USER_INSTALL, *record)
+    installation = update.read_record(venv)
+    assert installation is not None
+    return installation
 
 
 def test_this_checkout_runs_as_a_checkout() -> None:
@@ -121,8 +121,9 @@ def test_the_user_install_is_known_by_its_record(
 ) -> None:
     monkeypatch.setattr(update, "PACKAGE_DIR", tmp_path / "site-packages" / "media_tagger")
     assert update.detect() == Installation(Method.OTHER)
-    update.write_record(venv, tmp_path / "clone", "abc1234")
-    assert update.detect() == Installation(Method.USER_INSTALL, tmp_path / "clone", "abc1234")
+    recorded = Installation(Method.USER_INSTALL, tmp_path / "clone", "abc1234")
+    update.write_record(venv, recorded)
+    assert update.detect() == recorded
     (venv / update.RECORD_NAME).write_text("{not json", encoding="utf-8")
     assert update.detect() == Installation(Method.USER_INSTALL)
     monkeypatch.setattr(sys, "frozen", True, raising=False)
@@ -232,7 +233,7 @@ def test_the_user_install_moves_its_own_clone_by_force_and_installs_the_commit(
     assert _git(clone, "rev-parse", "--abbrev-ref", "HEAD") == BRANCH
     assert _git(clone, "rev-parse", "HEAD") == latest
     assert pip[-1] == {"first.txt": "first\n", "second.txt": "second\n"}
-    assert update.read_record(venv) == (clone, latest)
+    assert update.read_record(venv) == Installation(Method.USER_INSTALL, clone, latest)
 
 
 def test_the_record_says_what_is_installed_when_the_clone_moved_alone(
@@ -244,7 +245,7 @@ def test_the_record_says_what_is_installed_when_the_clone_moved_alone(
     status = update.check(user_install)
     assert [commit.subject for commit in status.commits] == ["second"]
     update.apply(status)
-    assert update.read_record(venv) == (user_install.clone, latest)
+    assert update.read_record(venv) == Installation(Method.USER_INSTALL, user_install.clone, latest)
     assert len(pip) == 2
 
 
@@ -253,11 +254,11 @@ def test_a_recorded_clone_elsewhere_keeps_its_work(
 ) -> None:
     clone = remote.clone(tmp_path / "mine")
     update.install(clone)
-    record = update.read_record(venv)
-    assert record is not None
+    installation = update.read_record(venv)
+    assert installation is not None
     _edit(clone)
     remote.publish("second")
-    status = update.check(Installation(Method.USER_INSTALL, *record))
+    status = update.check(installation)
     assert "has changes that aren't committed" in status.blocker
 
 
@@ -270,7 +271,7 @@ def test_install_takes_the_commit_not_the_working_tree(
     commit = update.install(clone)
     assert pip == [{"first.txt": "first\n"}]
     assert commit == _git(clone, "rev-parse", "HEAD")
-    assert update.read_record(venv) == (clone.resolve(), commit)
+    assert update.read_record(venv) == Installation(Method.USER_INSTALL, clone.resolve(), commit)
 
 
 def test_install_wants_a_venv(
