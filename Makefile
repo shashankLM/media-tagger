@@ -1,5 +1,6 @@
-# Every target uses the py311 conda env's Python unless ENV or PYTHON say otherwise.
-ENV    ?= py311
+# Every target uses the py311 conda env's Python (python3 when there is no such env),
+# unless ENV names another env or PYTHON names a Python.
+ENV    ?=
 PYTHON ?= $(shell scripts/env-python.sh $(ENV))
 
 .PHONY: help dev bin run test lint format clean install-desktop uninstall-desktop deb
