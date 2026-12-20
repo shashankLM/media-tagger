@@ -9,7 +9,7 @@ from media_tagger.core import paths
 
 
 def test_app_directories_resolve_inside_the_test_home(isolated_home: Path) -> None:
-    for directory in (paths.config_dir(), paths.data_dir(), paths.cache_dir()):
+    for directory in (paths.config_dir(), paths.data_dir(), paths.cache_dir(), paths.runtime_dir()):
         assert directory.is_relative_to(isolated_home)
 
 

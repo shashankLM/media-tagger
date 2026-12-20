@@ -58,6 +58,10 @@ install it on.
 - **Review.** Enter marks the file reviewed and moves to the next; N jumps to the next
   file not yet reviewed.
 - **Only look.** Ctrl+L locks tagging, so no key can change a tag.
+- **Two windows.** Only one window at a time can edit a folder. Another window opened on
+  the same folder is view-only and says so; close the first, then press F5 in the second
+  to edit there. This works within one computer: two computers tagging the same network
+  folder aren't kept apart.
 - **Filter** the list with Ctrl+F. Every term has to hold:
 
   | Term          | Keeps files that                                          |

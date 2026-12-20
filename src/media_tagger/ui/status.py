@@ -39,7 +39,9 @@ class StatusBar(QStatusBar):
         self._scale.setText(f"Interface {round(scale * 100)}%")
         self._scale.setVisible(round(scale, 2) != 1.0)
 
-    def set_locked(self, locked: bool) -> None:
+    def set_locked(self, locked: bool, why: str = "") -> None:
+        """Show the view-only badge, naming ``why`` when it isn't the user's own choice."""
+        self._lock.setText(f"View only · {why}" if why else "View only")
         self._lock.setVisible(locked)
 
     def set_location(self, text: str, detail: str = "") -> None:

@@ -8,12 +8,15 @@ from pathlib import Path
 
 import pytest
 from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QLabel
 from pytestqt.qtbot import QtBot
 
 from media_tagger.core.taglog import Annotation
 from media_tagger.core.tagset import TagSet
+from media_tagger.core.workspace import DATA_DIR_NAME, LOG_FILE, TAGSET_FILE
 from media_tagger.theme.manager import ThemeManager
 from media_tagger.ui.cheatsheet import ShortcutSheet
+from media_tagger.ui.folder_lock import FolderLock
 from media_tagger.ui.library import QuickFilter
 from media_tagger.ui.main_window import MainWindow, human_size
 from media_tagger.ui.settings import Behavior, Settings
@@ -214,6 +217,78 @@ def test_next_unreviewed_skips_reviewed_files(
     window.workspace.set_reviewed(["p1.png", "p2.png"], True)
     window.commands["next_unreviewed"].trigger()
     assert window.current is not None and window.current.rel == "p3.png"
+
+
+def _badges(window: MainWindow) -> list[str]:
+    return [label.text() for label in window.statusBar().findChildren(QLabel) if label.isVisible()]
+
+
+def test_a_second_window_on_the_same_folder_is_view_only(
+    qtbot: QtBot, window: MainWindow, theme: ThemeManager, photos: Path
+) -> None:
+    _open(qtbot, window, photos)
+    window.commands["tag_1"].trigger()
+    data = photos / DATA_DIR_NAME
+    before = {name: (data / name).read_bytes() for name in (LOG_FILE, TAGSET_FILE)}
+    second = _window(qtbot, theme)
+    _open(qtbot, second, photos)
+    assert second.workspace is not None and second.workspace.read_only
+    assert _tags(second, "p0.png") == {"rain"}
+    note = second.statusBar().currentMessage()
+    assert "open in another Media Tagger window" in note and "press F5" in note
+    assert "View only · open in another window" in _badges(second)
+    second.commands["lock"].setChecked(True)
+    second.commands["lock"].setChecked(False)
+    for action_id in ("tag_2", "clear_tags", "review_next", "undo", "new_tag", "edit_tagset"):
+        assert not second.commands[action_id].isEnabled(), action_id
+    qtbot.keyClick(second.library.view, Qt.Key.Key_2)
+    second.add_tag("Snow")
+    assert {name: (data / name).read_bytes() for name in before} == before
+    assert window.workspace is not None and not window.workspace.read_only
+
+
+def test_reload_takes_over_once_the_other_window_closes(
+    qtbot: QtBot, window: MainWindow, theme: ThemeManager, photos: Path
+) -> None:
+    second = _window(qtbot, theme)
+    _open(qtbot, window, photos)
+    _open(qtbot, second, photos)
+    window.commands["tag_1"].trigger()
+    window.close()
+    with qtbot.waitSignal(second.open_finished, timeout=10_000):
+        second.commands["reload"].trigger()
+    assert second.workspace is not None and not second.workspace.read_only
+    assert "View only · open in another window" not in _badges(second)
+    assert _tags(second, "p0.png") == {"rain"}
+    second.commands["tag_2"].trigger()
+    assert _tags(second, "p0.png") == {"rain", "night"}
+
+
+def test_windows_on_different_folders_both_edit_and_switching_lets_go(
+    qtbot: QtBot, window: MainWindow, theme: ThemeManager, photos: Path, tmp_path: Path
+) -> None:
+    other = tmp_path / "other"
+    other.mkdir()
+    shutil.copy(photos / "p0.png", other / "q0.png")
+    _open(qtbot, window, photos)
+    _open(qtbot, window, other)
+    second = _window(qtbot, theme)
+    _open(qtbot, second, photos)
+    window.commands["tag_1"].trigger()
+    second.commands["tag_1"].trigger()
+    assert _tags(window, "q0.png") == {"rain"}
+    assert _tags(second, "p0.png") == {"rain"}
+
+
+def test_closing_a_window_lets_its_folder_go(
+    qtbot: QtBot, window: MainWindow, photos: Path
+) -> None:
+    _open(qtbot, window, photos)
+    assert FolderLock.acquire(photos) is None
+    window.close()
+    lock = FolderLock.acquire(photos)
+    assert lock is not None
+    lock.release()
 
 
 def test_reload_keeps_the_current_file(qtbot: QtBot, window: MainWindow, photos: Path) -> None:

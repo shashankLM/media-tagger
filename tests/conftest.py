@@ -32,6 +32,7 @@ _XDG = {
     "XDG_DATA_HOME": ".local/share",
     "XDG_CACHE_HOME": ".cache",
     "XDG_STATE_HOME": ".local/state",
+    "XDG_RUNTIME_DIR": "run",
 }
 
 

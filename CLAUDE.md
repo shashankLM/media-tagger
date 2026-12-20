@@ -26,6 +26,10 @@ modules that must never import Qt; a new Qt-free module goes on that list.
   `tags.jsonl` is append-only and folded last-line-wins; undo appends, never rewrites.
   Every whole-file write goes through `core/atomic.write_text_atomic`. A read-only media
   folder falls back to `paths.data_dir() / "workspaces"`.
+- **One editing window per folder.** The open worker takes the folder's lock
+  (`ui/folder_lock.py`, in the runtime folder) before it reads the log. Without the lock
+  the workspace is `read_only` and raises `ReadOnlyError` on any write. The window's
+  `_view_only` is the user's toggle or that; a new edit path must check it.
 - **Sizing.** No raw pixel sizes in widgets: ask `theme.metrics.px()` (or `pad()` for
   spacing) so interface zoom and density reach everything.
 - **Keys.** Actions live on the main window. Line edits claim Return, Enter and Escape

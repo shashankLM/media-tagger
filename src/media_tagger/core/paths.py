@@ -6,6 +6,7 @@ through the environment.
 
 from __future__ import annotations
 
+import hashlib
 import os
 from pathlib import Path
 
@@ -33,3 +34,20 @@ def data_dir() -> Path:
 
 def cache_dir() -> Path:
     return _base("XDG_CACHE_HOME", ".cache") / APP_ID
+
+
+def runtime_dir() -> Path:
+    """For files that matter only while the app runs, such as locks.
+
+    ``$XDG_RUNTIME_DIR`` is emptied at logout. Without it, the cache folder stands in, as
+    the spec asks for a folder the user alone can write.
+    """
+    value = os.environ.get("XDG_RUNTIME_DIR", "")
+    if value and Path(value).is_absolute():
+        return Path(value) / APP_ID
+    return cache_dir() / "run"
+
+
+def folder_key(root: Path) -> str:
+    """A short, stable name for a media folder, for files about it kept elsewhere."""
+    return hashlib.sha256(str(root).encode("utf-8")).hexdigest()[:16]

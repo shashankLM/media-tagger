@@ -9,7 +9,13 @@ from media_tagger.core import paths
 from media_tagger.core.media import scan
 from media_tagger.core.taglog import Annotation
 from media_tagger.core.tagset import TagSet, TagSetError
-from media_tagger.core.workspace import DATA_DIR_NAME, LOG_FILE, TAGSET_FILE, Workspace
+from media_tagger.core.workspace import (
+    DATA_DIR_NAME,
+    LOG_FILE,
+    TAGSET_FILE,
+    ReadOnlyError,
+    Workspace,
+)
 
 
 @pytest.fixture
@@ -101,6 +107,29 @@ def test_a_new_edit_clears_redo(folder: Path) -> None:
     workspace.toggle_tag(["b.jpg"], "night")
     assert workspace.can_undo
     assert not workspace.can_redo
+
+
+def test_a_read_only_workspace_refuses_every_write(folder: Path) -> None:
+    writer = _open(folder, _tagset())
+    writer.toggle_tag(["a.jpg"], "night")
+    data = folder / DATA_DIR_NAME
+    before = {name: (data / name).read_bytes() for name in (LOG_FILE, TAGSET_FILE)}
+    reader = Workspace.open(folder, scan(folder), read_only=True)
+    writes = (
+        lambda: reader.toggle_tag(["a.jpg"], "rain"),
+        lambda: reader.set_tags(["b.jpg"], frozenset({"rain"})),
+        lambda: reader.clear_tags(["a.jpg"]),
+        lambda: reader.set_reviewed(["a.jpg"], True),
+        reader.undo,
+        reader.redo,
+        lambda: reader.update_tagset(TagSet("Other")),
+    )
+    for write in writes:
+        with pytest.raises(ReadOnlyError):
+            write()
+    assert reader.annotation("a.jpg").tags == {"night"}
+    assert [tag.name for tag in reader.tagset] == ["Night", "Rain"]
+    assert {name: (data / name).read_bytes() for name in before} == before
 
 
 def test_a_read_only_folder_falls_back_to_the_data_dir(folder: Path) -> None:

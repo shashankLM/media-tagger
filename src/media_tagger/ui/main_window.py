@@ -10,6 +10,11 @@ current file. The tag panel shows the state of exactly those files.
 **Opening is off the GUI thread.** Scanning a large folder and folding its tag log take
 seconds on a slow disk. Each open is a request object; a newer one cancels the older, and a
 result arriving for anything but the latest request is dropped.
+
+**One editing window per folder.** An open locks the folder before reading its log
+(``ui.folder_lock``). A window that finds it locked by another gets a read-only workspace:
+view-only is the user's own toggle or that, so the toggle can't lift it. Reload tries the
+lock again; switching folders or closing lets it go.
 """
 
 from __future__ import annotations
@@ -23,7 +28,15 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QActionGroup, QCloseEvent, QDragEnterEvent, QDropEvent, QImage
+from PySide6.QtGui import (
+    QAction,
+    QActionGroup,
+    QCloseEvent,
+    QDragEnterEvent,
+    QDropEvent,
+    QImage,
+    QKeySequence,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
@@ -58,6 +71,7 @@ from media_tagger.ui.actions import EDITING, MENUS, Actions, Submenu
 from media_tagger.ui.canvas import ZOOM_STEP, MediaCanvas, Overlay, OverlayTag
 from media_tagger.ui.cheatsheet import ShortcutSheet
 from media_tagger.ui.export_dialog import ExportDialog
+from media_tagger.ui.folder_lock import FolderLock
 from media_tagger.ui.library import LibraryPanel
 from media_tagger.ui.preferences import PreferencesDialog
 from media_tagger.ui.settings import Settings
@@ -84,17 +98,50 @@ class _OpenRequest:
     recursive: bool
     default_tagset: TagSet
     select: str | None
+    #: The window's lock, kept if the request opens the same folder again.
+    lock: FolderLock | None
     cancelled: threading.Event = field(default_factory=threading.Event)
 
 
-def _open_workspace(request: _OpenRequest) -> Workspace | None:
-    """Runs on a worker thread, so it reads nothing but ``request``."""
+@dataclass(frozen=True)
+class _Opened:
+    workspace: Workspace
+    #: The window's lock on the folder: None when another window has it (the workspace is
+    #: then read-only), or when no lock could be made, which ``lock_error`` says.
+    lock: FolderLock | None
+    lock_error: str = ""
+
+
+def _open_workspace(request: _OpenRequest) -> _Opened | None:
+    """Runs on a worker thread, so it reads nothing but ``request``.
+
+    The lock comes before the log is read, so no other window can append between this
+    read and this window's first edit.
+    """
     root, items = collect(
         request.paths, recursive=request.recursive, cancelled=request.cancelled.is_set
     )
     if request.cancelled.is_set():
         return None
-    return Workspace.open(root, items, request.default_tagset)
+    lock, error = _lock(root, request.lock)
+    try:
+        workspace = Workspace.open(
+            root, items, request.default_tagset, read_only=lock is None and not error
+        )
+    except BaseException:
+        if lock is not None and lock is not request.lock:
+            lock.release()
+        raise
+    return _Opened(workspace, lock, error)
+
+
+def _lock(root: Path, held: FolderLock | None) -> tuple[FolderLock | None, str]:
+    if held is not None and held.root == root:
+        return held, ""
+    try:
+        return FolderLock.acquire(root), ""
+    except OSError as error:
+        return None, str(error)
 
 
 def human_size(size: int) -> str:
@@ -129,6 +176,7 @@ class MainWindow(QMainWindow):
         self._behavior = settings.behavior()
         self._default_tagset = load_default_tagset()
         self._workspace: Workspace | None = None
+        self._folder_lock: FolderLock | None = None
         self._request: _OpenRequest | None = None
         self._last_open: tuple[tuple[Path, ...], bool] | None = None
         self._current: MediaItem | None = None
@@ -432,7 +480,9 @@ class MainWindow(QMainWindow):
     def _start_open(self, paths: tuple[Path, ...], *, recursive: bool, select: str | None) -> None:
         if self._request is not None:
             self._request.cancelled.set()
-        request = _OpenRequest(paths, recursive, self._default_tagset.copy(), select)
+        request = _OpenRequest(
+            paths, recursive, self._default_tagset.copy(), select, self._folder_lock
+        )
         self._request = request
         self._last_open = (paths, recursive)
         name = (paths[0].name or str(paths[0])) if len(paths) == 1 else f"{len(paths)} items"
@@ -441,8 +491,11 @@ class MainWindow(QMainWindow):
             self._canvas.show_message(f"Opening {name}…", str(paths[0]), icon="folder")
         self._opener.submit(request, urgent=True)
 
-    def _opened(self, request: _OpenRequest, result: Workspace | JobFailed | None) -> None:
+    def _opened(self, request: _OpenRequest, result: _Opened | JobFailed | None) -> None:
         if request is not self._request:
+            lock = result.lock if isinstance(result, _Opened) else None
+            if lock is not None and lock is not self._folder_lock:
+                lock.release()
             return
         self._request = None
         self._status.clearMessage()
@@ -454,7 +507,9 @@ class MainWindow(QMainWindow):
             self._set_workspace(result, request.select)
         self.open_finished.emit()
 
-    def _set_workspace(self, workspace: Workspace, select: str | None) -> None:
+    def _set_workspace(self, opened: _Opened, select: str | None) -> None:
+        workspace = opened.workspace
+        self._keep_lock(opened.lock)
         self._workspace = workspace
         self._current = None
         self._previous_rel = ""
@@ -470,9 +525,38 @@ class MainWindow(QMainWindow):
         self._refresh_tag_actions()
         self._refresh_counts()
         self._refresh_title()
-        self._update_actions()
+        self._apply_view_only()
+        if workspace.read_only:
+            self._status.say(self._held_elsewhere_note())
+        elif opened.lock_error:
+            self._status.say(
+                f"Couldn't guard this folder against a second window: {opened.lock_error}"
+            )
         if not isinstance(QApplication.focusWidget(), QLineEdit):
             self._library.view_focus()
+
+    def _keep_lock(self, lock: FolderLock | None) -> None:
+        """Hold ``lock`` from now on, letting the previous folder's go."""
+        if self._folder_lock is not None and self._folder_lock is not lock:
+            self._folder_lock.release()
+        self._folder_lock = lock
+
+    @property
+    def _held_elsewhere(self) -> bool:
+        return self._workspace is not None and self._workspace.read_only
+
+    @property
+    def _view_only(self) -> bool:
+        """No tagging: the user's own choice, or another window edits this folder."""
+        return self._locked or self._held_elsewhere
+
+    def _held_elsewhere_note(self) -> str:
+        keys = self.commands["reload"].shortcut().toString(QKeySequence.SequenceFormat.NativeText)
+        reload = f"press {keys}" if keys else "reload it"
+        return (
+            "This folder is open in another Media Tagger window, so this one is view-only. "
+            f"Close it there, then {reload} to edit here."
+        )
 
     def _choose_folder(self) -> None:
         start = str(self._workspace.root) if self._workspace is not None else str(Path.home())
@@ -556,7 +640,7 @@ class MainWindow(QMainWindow):
 
     def add_tag(self, name: str) -> None:
         """Add a tag named ``name`` (or reuse the one by that name) and put it on the targets."""
-        if self._locked:
+        if self._view_only:
             return
         tagset = self._tagset()
         tag = next((tag for tag in tagset if tag.name.casefold() == name.casefold()), None)
@@ -583,7 +667,7 @@ class MainWindow(QMainWindow):
     def copy_previous(self) -> None:
         workspace = self._workspace
         targets = [rel for rel in self._targets() if rel != self._previous_rel]
-        if workspace is None or self._locked or not targets:
+        if workspace is None or self._view_only or not targets:
             return
         previous = workspace.item(self._previous_rel) if self._previous_rel else None
         if previous is None:
@@ -599,7 +683,7 @@ class MainWindow(QMainWindow):
 
     def review_and_next(self) -> None:
         targets = self._targets()
-        if not targets or self._workspace is None or self._locked:
+        if not targets or self._workspace is None or self._view_only:
             return
         self._edit(lambda workspace: workspace.set_reviewed(targets, True))
         last = max(self._library.selected_rows(), default=self._library.current_row())
@@ -639,7 +723,7 @@ class MainWindow(QMainWindow):
 
     def _edit(self, edit: Callable[[Workspace], Change | None]) -> Change | None:
         workspace = self._workspace
-        if workspace is None or self._locked:
+        if workspace is None or self._view_only:
             return None
         try:
             change = edit(workspace)
@@ -671,7 +755,7 @@ class MainWindow(QMainWindow):
         return True
 
     def _edit_tagset(self) -> None:
-        if self._locked:
+        if self._view_only:
             return
         editor = TagSetEditor(self._tagset(), self._tag_counts(), self)
         if editor.exec():
@@ -679,11 +763,18 @@ class MainWindow(QMainWindow):
 
     def _set_locked(self, locked: bool) -> None:
         self._locked = locked
-        self._status.set_locked(locked)
-        self._tags.set_editable(not locked)
+        self._apply_view_only()
+        if not locked and self._held_elsewhere:
+            self._status.say(self._held_elsewhere_note())
+        else:
+            self._canvas.toast("View only: tagging is locked" if locked else "Tagging unlocked")
+
+    def _apply_view_only(self) -> None:
+        view_only = self._view_only
+        self._status.set_locked(view_only, "open in another window" if self._held_elsewhere else "")
+        self._tags.set_editable(not view_only)
         self._update_actions()
         self._refresh_tag_panel()
-        self._canvas.toast("View only: tagging is locked" if locked else "Tagging unlocked")
 
     # -- playback ----------------------------------------------------------------------------
 
@@ -1006,16 +1097,16 @@ class MainWindow(QMainWindow):
 
     def _update_actions(self) -> None:
         workspace = self._workspace
-        editing = workspace is not None and not self._locked
+        editing = workspace is not None and not self._view_only
         for action_id in EDITING:
             self.commands[action_id].setEnabled(editing)
         can_undo = can_redo = False
-        if workspace is not None and not self._locked:
+        if workspace is not None and not self._view_only:
             can_undo, can_redo = workspace.can_undo, workspace.can_redo
         self.commands["undo"].setEnabled(can_undo)
         self.commands["redo"].setEnabled(can_redo)
-        self.commands["new_tag"].setEnabled(not self._locked)
-        self.commands["edit_tagset"].setEnabled(not self._locked)
+        self.commands["new_tag"].setEnabled(not self._view_only)
+        self.commands["edit_tagset"].setEnabled(not self._view_only)
         for action_id in ("reload", "export"):
             self.commands[action_id].setEnabled(workspace is not None)
 
@@ -1047,6 +1138,7 @@ class MainWindow(QMainWindow):
         if self._request is not None:
             self._request.cancelled.set()
             self._request = None
+        self._keep_lock(None)
         if self._player.source is not None:
             self._player.unload()
         self._opener.shutdown()

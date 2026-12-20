@@ -18,7 +18,6 @@ every key press; recounting 100 000 files each time would make held keys stutter
 
 from __future__ import annotations
 
-import hashlib
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -67,8 +66,11 @@ def create_data_dir(root: Path) -> Path:
 
 
 def _fallback_dir(root: Path) -> Path:
-    digest = hashlib.sha256(str(root).encode("utf-8")).hexdigest()[:16]
-    return paths.data_dir() / "workspaces" / digest
+    return paths.data_dir() / "workspaces" / paths.folder_key(root)
+
+
+class ReadOnlyError(RuntimeError):
+    """A write to a workspace opened read-only."""
 
 
 class Workspace:
@@ -80,8 +82,12 @@ class Workspace:
         annotations: dict[str, Annotation],
         data_dir: Path | None,
         skipped_lines: int = 0,
+        *,
+        read_only: bool = False,
     ) -> None:
         self.root = root
+        #: Refuse every write: another window is editing this folder from its own copy.
+        self.read_only = read_only
         self.items: tuple[MediaItem, ...] = tuple(items)
         self.tagset = tagset
         self.skipped_lines = skipped_lines
@@ -98,22 +104,30 @@ class Workspace:
 
     @classmethod
     def open(
-        cls, root: Path, items: Sequence[MediaItem], default_tagset: TagSet | None = None
+        cls,
+        root: Path,
+        items: Sequence[MediaItem],
+        default_tagset: TagSet | None = None,
+        *,
+        read_only: bool = False,
     ) -> Workspace:
         """Load the folder's tag data if it has any; otherwise start from ``default_tagset``.
 
         Raises ``TagSetError`` when the folder's tag set file exists but is unreadable:
-        guessing would mean silently tagging against the wrong set.
+        guessing would mean silently tagging against the wrong set. A ``read_only``
+        workspace raises ``ReadOnlyError`` on any write.
         """
         root = root.resolve()
         data_dir = find_data_dir(root)
         tagset = default_tagset.copy() if default_tagset is not None else TagSet()
         if data_dir is None:
-            return cls(root, items, tagset, {}, None)
+            return cls(root, items, tagset, {}, None, read_only=read_only)
         if (data_dir / TAGSET_FILE).exists():
             tagset = TagSet.load(data_dir / TAGSET_FILE)
         folded = read(data_dir / LOG_FILE)
-        return cls(root, items, tagset, folded.annotations, data_dir, folded.skipped)
+        return cls(
+            root, items, tagset, folded.annotations, data_dir, folded.skipped, read_only=read_only
+        )
 
     @property
     def data_dir(self) -> Path | None:
@@ -167,6 +181,7 @@ class Workspace:
         return bool(self._redo)
 
     def undo(self) -> Change | None:
+        self._check_writable()
         if not self._undo:
             return None
         change = self._undo.pop()
@@ -175,6 +190,7 @@ class Workspace:
         return change
 
     def redo(self) -> Change | None:
+        self._check_writable()
         if not self._redo:
             return None
         change = self._redo.pop()
@@ -190,6 +206,7 @@ class Workspace:
         it empty. That also clears undo history, which could otherwise bring the deleted
         tag back onto files.
         """
+        self._check_writable()
         removed = set(self.tagset.ids()) - set(tagset.ids())
         self.tagset = tagset.copy()
         self.tagset.save(self._ensure_data_dir() / TAGSET_FILE)
@@ -206,6 +223,7 @@ class Workspace:
         return change
 
     def _apply(self, after: Mapping[str, Annotation], *, record: bool = True) -> Change | None:
+        self._check_writable()
         before = {rel: self.annotation(rel) for rel in after}
         changed = {rel: a for rel, a in after.items() if a != before[rel]}
         if not changed:
@@ -227,6 +245,10 @@ class Workspace:
             del self._undo[:-UNDO_LIMIT]
             self._redo.clear()
         return change
+
+    def _check_writable(self) -> None:
+        if self.read_only:
+            raise ReadOnlyError(f"{self.root} is open read-only")
 
     def _count(self, annotation: Annotation, sign: int) -> None:
         self._tag_counts.update(dict.fromkeys(annotation.tags, sign))
