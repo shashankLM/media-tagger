@@ -24,6 +24,7 @@ QT_FREE = sorted(
         PACKAGE / "theme" / "appearance.py",
         PACKAGE / "theme" / "palettes.py",
         PACKAGE / "theme" / "qss.py",
+        PACKAGE / "update.py",
     ]
 )
 
