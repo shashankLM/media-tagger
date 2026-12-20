@@ -23,6 +23,7 @@ from media_tagger.core.crop import CropRule, CropRuleError
 from media_tagger.theme.appearance import Appearance
 
 T = TypeVar("T")
+SETTINGS_FILE = "settings.ini"
 MAX_RECENT = 10
 
 
@@ -39,7 +40,7 @@ class Behavior:
 
 class Settings:
     def __init__(self, path: Path | None = None) -> None:
-        self.path = path or paths.config_dir() / "settings.ini"
+        self.path = path or paths.config_dir() / SETTINGS_FILE
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._store = QSettings(str(self.path), QSettings.Format.IniFormat)
         self._discarded = False

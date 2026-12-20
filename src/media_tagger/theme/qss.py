@@ -105,6 +105,10 @@ QListView, QTreeView, QTableView {
     selection-background-color: $selection; selection-color: $on_selection;
 }
 QTableView { gridline-color: $border; }
+QListWidget#Contents { padding: ${pad_s}px; }
+QListWidget#Contents::item { padding: ${pad_s}px ${pad_m}px; border-radius: ${radius_s}px; }
+QListWidget#Contents::item:hover { background: $raised; }
+QListWidget#Contents::item:selected { background: $selection; color: $on_selection; }
 QHeaderView::section {
     background: $panel; color: $text_dim; border: none; border-bottom: 1px solid $border;
     padding: ${pad_s}px ${pad_m}px;

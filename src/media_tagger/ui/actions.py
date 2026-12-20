@@ -155,7 +155,7 @@ MENUS: tuple[tuple[str, tuple[Entry, ...]], ...] = (
     (
         "&Help",
         (
-            Spec("guide", "How tagging works"),
+            Spec("guide", "User guide"),
             Spec("shortcuts", "Keyboard shortcuts", ("F1",), icon="keyboard"),
             SEPARATOR,
             Spec("update", "Update Media Tagger…"),
