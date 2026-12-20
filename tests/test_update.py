@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from media_tagger import __version__, update
+from media_tagger import __version__, app, update
 from media_tagger.update import BRANCH, Installation, Method, UpdateError
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -356,3 +356,72 @@ def test_the_install_command_runs_from_a_checkout(tmp_path: Path) -> None:
     )
     assert result.returncode == 0, result.stderr
     assert "install" in result.stdout
+
+
+def test_the_update_option_lists_the_commits_and_moves_the_checkout(
+    remote: Remote,
+    checkout: Installation,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    latest = remote.publish("second")
+    monkeypatch.setattr(update, "detect", lambda: checkout)
+    assert app.main(["--update"]) == 0
+    out = capsys.readouterr().out
+    assert f"1 new commit on main at {remote.origin}:\n  {latest[:7]}  second\n" in out
+    assert out.endswith(f"Updated to {latest[:7]}. Restart Media Tagger to use it.\n")
+    assert app.main(["--update"]) == 0
+    assert capsys.readouterr().out.endswith(f"Media Tagger is up to date ({latest[:7]}).\n")
+
+
+def test_the_update_option_cuts_a_long_list_short(
+    remote: Remote,
+    checkout: Installation,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    remote.publish(*(f"change-{n}" for n in range(app.LISTED_COMMITS + 3)))
+    monkeypatch.setattr(update, "detect", lambda: checkout)
+    assert app.main(["--update"]) == 0
+    out = capsys.readouterr().out
+    assert f"{app.LISTED_COMMITS + 3} new commits" in out
+    assert "  … and 3 more\n" in out and "change-2\n" not in out
+
+
+def test_the_update_option_leaves_held_work_alone(
+    remote: Remote,
+    checkout: Installation,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert checkout.clone is not None
+    _edit(checkout.clone)
+    remote.publish("second")
+    monkeypatch.setattr(update, "detect", lambda: checkout)
+    assert app.main(["--update"]) == 1
+    assert "has changes that aren't committed" in capsys.readouterr().err
+
+
+def test_the_update_option_says_how_when_it_cant(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(update, "detect", lambda: Installation(Method.PACKAGE))
+    assert app.main(["--update"]) == 1
+    assert "make deb" in capsys.readouterr().out
+
+
+def test_the_update_option_reports_failures(
+    checkout: Installation, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert checkout.clone is not None
+    _git(checkout.clone, "remote", "remove", "origin")
+    monkeypatch.setattr(update, "detect", lambda: checkout)
+    assert app.main(["--update"]) == 1
+    assert capsys.readouterr().err.startswith("media-tagger: ")
+
+
+def test_the_update_option_takes_no_paths(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as caught:
+        app.main(["--update", "photos"])
+    assert caught.value.code == 2
+    assert "take no paths" in capsys.readouterr().err

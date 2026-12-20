@@ -8,7 +8,11 @@ import signal
 import sys
 from pathlib import Path
 
-from media_tagger import APP_ID, APP_NAME, __version__, desktop
+from media_tagger import APP_ID, APP_NAME, __version__, desktop, update
+from media_tagger.ui.text import plural
+
+#: New commits listed by --update before "and N more".
+LISTED_COMMITS = 20
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -20,14 +24,19 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("-v", "--verbose", action="store_true", help="log debugging detail")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
-    menu = parser.add_mutually_exclusive_group()
-    menu.add_argument(
+    commands = parser.add_mutually_exclusive_group()
+    commands.add_argument(
         "--install-desktop",
         action="store_true",
         help="add Media Tagger to your app menu, starting this installation",
     )
-    menu.add_argument(
+    commands.add_argument(
         "--uninstall-desktop", action="store_true", help="remove Media Tagger from your app menu"
+    )
+    commands.add_argument(
+        "--update",
+        action="store_true",
+        help="update this installation from the main branch of its git remote",
     )
     return parser
 
@@ -49,13 +58,47 @@ def _menu_entry(*, install: bool) -> int:
     return 0
 
 
+def _update() -> int:
+    installation = update.detect()
+    steps = update.manual_steps(installation)
+    if steps:
+        print(steps)
+        return 1
+    print("Checking for updates…", flush=True)
+    try:
+        status = update.check(installation)
+    except update.UpdateError as error:
+        print(f"{APP_ID}: {error}", file=sys.stderr)
+        return 1
+    if status.up_to_date:
+        print(f"{APP_NAME} is up to date ({status.current[:7]}).")
+        return 0
+    print(f"{plural(len(status.commits), 'new commit')} on {update.BRANCH} at {status.remote}:")
+    for commit in status.commits[:LISTED_COMMITS]:
+        print(f"  {commit.short}  {commit.subject}")
+    if len(status.commits) > LISTED_COMMITS:
+        print(f"  … and {len(status.commits) - LISTED_COMMITS} more")
+    if status.blocker:
+        print(status.blocker, file=sys.stderr)
+        return 1
+    try:
+        latest = update.apply(status, quiet=False)
+    except update.UpdateError as error:
+        print(f"{APP_ID}: {error}", file=sys.stderr)
+        return 1
+    print(f"Updated to {latest[:7]}. Restart {APP_NAME} to use it.")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
+    if args.paths and (args.install_desktop or args.uninstall_desktop or args.update):
+        parser.error("--install-desktop, --uninstall-desktop and --update take no paths")
     if args.install_desktop or args.uninstall_desktop:
-        if args.paths:
-            parser.error("--install-desktop and --uninstall-desktop take no paths")
         return _menu_entry(install=args.install_desktop)
+    if args.update:
+        return _update()
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.WARNING,
         format="%(levelname)s %(name)s: %(message)s",
