@@ -3,6 +3,9 @@
 Every read falls back to the default when a value is missing or mangled: a hand-edited
 settings file must never stop the app from starting. Lists and maps are stored as JSON,
 because QSettings turns a one-item list back into a plain string.
+
+Crop rules live here too, per folder, rather than in the folder's ``.media-tagger``: they
+change only what this person sees, so a view-only window or a read-only share can crop.
 """
 
 from __future__ import annotations
@@ -16,6 +19,7 @@ from typing import Any, TypeVar
 from PySide6.QtCore import QByteArray, QSettings
 
 from media_tagger.core import paths
+from media_tagger.core.crop import CropRule, CropRuleError
 from media_tagger.theme.appearance import Appearance
 
 T = TypeVar("T")
@@ -62,6 +66,31 @@ class Settings:
 
     def clear_recent_folders(self) -> None:
         self._store.remove("recent/folders")
+
+    def crop_rule(self, folder: Path) -> CropRule | None:
+        return _crop_rule(self._json("crop/folders", {}).get(str(folder)))
+
+    def set_crop_rule(self, folder: Path, rule: CropRule | None) -> None:
+        folders = self._json("crop/folders", {})
+        if rule is None:
+            folders.pop(str(folder), None)
+        else:
+            folders[str(folder)] = _crop_json(rule)
+        if folders:
+            self._store.setValue("crop/folders", json.dumps(folders, sort_keys=True))
+        else:
+            self._store.remove("crop/folders")
+
+    def recent_crop_rules(self) -> list[CropRule]:
+        rules = (_crop_rule(item) for item in self._json("crop/recent", []))
+        return [rule for rule in rules if rule is not None][:MAX_RECENT]
+
+    def add_recent_crop_rule(self, rule: CropRule) -> None:
+        """Put ``rule`` first, replacing an older entry with the same text."""
+        recent = [rule, *(old for old in self.recent_crop_rules() if old.text != rule.text)]
+        self._store.setValue(
+            "crop/recent", json.dumps([_crop_json(r) for r in recent[:MAX_RECENT]])
+        )
 
     def shortcut_overrides(self) -> dict[str, list[str]]:
         value = self._json("shortcuts/overrides", {})
@@ -129,6 +158,22 @@ class Settings:
         except json.JSONDecodeError:
             return default
         return value if isinstance(value, type(default)) else default
+
+
+def _crop_rule(entry: object) -> CropRule | None:
+    if not isinstance(entry, dict):
+        return None
+    text, name = entry.get("text"), entry.get("name", "")
+    if not isinstance(text, str) or not isinstance(name, str):
+        return None
+    try:
+        return CropRule(text, name)
+    except CropRuleError:
+        return None
+
+
+def _crop_json(rule: CropRule) -> dict[str, str]:
+    return {"name": rule.name, "text": rule.text}
 
 
 def _boolean(raw: object, default: bool) -> bool:
