@@ -621,10 +621,21 @@ def test_key_hints_name_the_keys_bound_now(
     assert _tool_button(window, "Edit tag set").toolTip() == "Edit tag set (Ctrl+Shift+E)"
     hints = {label.text() for label in window.tag_panel.findChildren(QLabel)}
     assert "No tags yet. Type a name below and press Enter, or press Ctrl+Shift+E." in hints
-    assert window.tag_panel.reviewed.toolTip() == (
+    assert window.tag_panel.reviewed.toolTip().splitlines()[-1] == (
         "Ctrl+Return marks reviewed and moves on; Shift+Return toggles"
     )
     assert _tool_button(window, "Playback speed").toolTip() == "Playback speed  ( [  \\ )"
+
+
+def test_the_reviewed_button_says_what_reviewed_means(window: MainWindow) -> None:
+    meaning = [
+        "Reviewed means you're done with this file.",
+        "A reviewed file with no tags was checked and nothing applies.",
+    ]
+    keys = "Return marks reviewed and moves on; Shift+Return toggles"
+    assert window.tag_panel.reviewed.toolTip().splitlines() == [*meaning, keys]
+    window.tag_panel.set_key_hints("", "", "")
+    assert window.tag_panel.reviewed.toolTip().splitlines() == meaning
 
 
 @pytest.mark.parametrize(

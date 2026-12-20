@@ -38,6 +38,11 @@ from media_tagger.theme import icons
 from media_tagger.theme.manager import ThemeManager
 from media_tagger.ui.keys import keep_keys
 
+REVIEWED_MEANS = (
+    "Reviewed means you're done with this file.\n"
+    "A reviewed file with no tags was checked and nothing applies."
+)
+
 
 @dataclass(frozen=True, slots=True)
 class TagRow:
@@ -325,7 +330,8 @@ class TagPanel(QWidget):
         reviewed = [f"{review_next} marks reviewed and moves on"] if review_next else []
         if toggle_reviewed:
             reviewed.append(f"{toggle_reviewed} toggles")
-        self.reviewed.setToolTip("; ".join(reviewed))
+        keys = f"\n{'; '.join(reviewed)}" if reviewed else ""
+        self.reviewed.setToolTip(REVIEWED_MEANS + keys)
 
     def set_editable(self, editable: bool) -> None:
         self.list.set_editable(editable)
