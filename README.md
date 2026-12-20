@@ -50,6 +50,21 @@ the `media-tagger` command in `/usr/bin`, and the menu entry. Everything else co
 the distribution through the package's dependencies, so build it on the release you
 install it on.
 
+**Updating the package.** `make deb` packages the checked-out code, so check out what you
+want installed, build it again and install it over the old package. Then restart the app:
+
+```bash
+git switch main
+make deb
+sudo apt install --reinstall ./dist/media-tagger_0.1.0_amd64.deb
+```
+
+apt skips a package whose version is already installed, hence `--reinstall` while the
+version stays the same. After a version bump (in `pyproject.toml` and
+`src/media_tagger/__init__.py`), a plain `sudo apt install` of the new file upgrades it.
+Settings and tags are kept either way: they live in your home folder and next to the media
+([Where things are kept](#where-things-are-kept)), not in the package.
+
 ## Using it
 
 - **Open** folders or files: `media-tagger PATH...`, File > Open folder (Ctrl+O), or drop
