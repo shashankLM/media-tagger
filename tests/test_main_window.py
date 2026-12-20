@@ -573,3 +573,17 @@ def test_a_failing_crop_rule_says_why_only_when_it_is_applied(
     assert second.statusBar().currentMessage() == (
         "The crop rule fails on this frame: Line 1: division by zero"
     )
+
+
+def _library_texts(window: MainWindow) -> set[str]:
+    return {label.text() for label in window.library.findChildren(QLabel) if label.isVisible()}
+
+
+def test_an_empty_folder_says_it_has_no_media_rather_than_no_folder_open(
+    qtbot: QtBot, window: MainWindow, tmp_path: Path
+) -> None:
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    _open(qtbot, window, empty)
+    assert "No pictures or videos here" in _library_texts(window)
+    assert "No folder open" not in _library_texts(window)

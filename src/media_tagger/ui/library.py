@@ -93,6 +93,10 @@ class LibraryModel(QAbstractListModel):
         thumbnails.changed.connect(self._thumbnail_changed)
 
     @property
+    def workspace(self) -> Workspace | None:
+        return self._workspace
+
+    @property
     def tagset(self) -> TagSet:
         return self._workspace.tagset if self._workspace is not None else TagSet()
 
@@ -558,8 +562,10 @@ class LibraryPanel(QWidget):
         has_rows = shown > 0
         self.view.setVisible(has_rows)
         self._empty.setVisible(not has_rows)
-        if total == 0:
+        if self.model.workspace is None:
             self._empty.setText("No folder open")
+        elif total == 0:
+            self._empty.setText("No pictures or videos here")
         else:
             self._empty.setText("Nothing matches the filter")
 
