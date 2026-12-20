@@ -109,3 +109,11 @@ def test_uninstall_leaves_what_another_installation_owns(isolated_home: Path) ->
     assert installed.entry.is_file() and installed.icon.is_file()
     assert installed.link.is_file()
     assert not installed.venv.exists()
+
+
+def test_uninstall_with_nothing_installed_says_so() -> None:
+    result = _run("--uninstall")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == (
+        f"Media Tagger isn't installed in {update.install_clone().parent}: nothing to remove.\n"
+    )

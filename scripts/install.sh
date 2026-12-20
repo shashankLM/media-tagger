@@ -227,12 +227,24 @@ report() {
     say "To remove: $source_dir/scripts/install.sh --uninstall"
 }
 
+ours_linked() {
+    [ -L "$link" ] && [ "$(readlink -- "$link")" = "$program" ]
+}
+
+ours_in_menu() {
+    [ -f "$entry" ] && grep -qF -- "$program" "$entry"
+}
+
 uninstall_app() {
+    if ! ours_linked && ! ours_in_menu && [ ! -e "$venv" ] && [ ! -e "$source_dir" ]; then
+        say "Media Tagger isn't installed in $app_dir: nothing to remove."
+        return
+    fi
     ask "Remove Media Tagger from $app_dir? Settings and tags stay." y || nothing_changed
-    if [ -L "$link" ] && [ "$(readlink -- "$link")" = "$program" ]; then
+    if ours_linked; then
         rm -f -- "$link"
     fi
-    if [ -f "$entry" ] && grep -qF -- "$program" "$entry"; then
+    if ours_in_menu; then
         if [ -x "$program" ]; then
             "$program" --uninstall-desktop
         else
