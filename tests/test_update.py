@@ -303,6 +303,27 @@ def test_pip_runs_in_this_python_without_pythonpath(
     assert pythonpath == "unset"
 
 
+def test_what_was_printed_comes_before_the_output_of_pip(tmp_path: Path) -> None:
+    python = _fake_python(tmp_path / "python", "echo 'pip says this'")
+    child = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "from media_tagger import update\n"
+        f"sys.executable = {str(python)!r}\n"
+        "print('listed first')\n"
+        "update._pip_install(Path('.'), quiet=False)\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", child],
+        env={**os.environ, "PYTHONPATH": str(ROOT / "src")},
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=60,
+    )
+    assert result.stdout == "listed first\npip says this\n"
+
+
 def test_a_failed_pip_install_says_why_and_records_nothing(
     remote: Remote, tmp_path: Path, venv: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

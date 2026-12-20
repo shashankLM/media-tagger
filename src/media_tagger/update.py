@@ -371,6 +371,10 @@ def _pip_install(source: Path, *, quiet: bool) -> None:
         str(source),
     ]
     env = {name: value for name, value in os.environ.items() if name != "PYTHONPATH"}
+    if not quiet:
+        # pip writes past Python's buffers, so what was printed before must go out first.
+        sys.stdout.flush()
+        sys.stderr.flush()
     try:
         result = subprocess.run(
             command,
