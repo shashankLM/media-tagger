@@ -1,12 +1,133 @@
 # Media Tagger
 
-Tag images and videos at the file level, from the keyboard. Open a folder with no tags
-and it is a plain viewer.
+Tag images and videos at the file level, from the keyboard. Pictures and videos share one
+list, and a file can carry several tags. Open a folder and tag nothing, and it is a plain
+viewer: nothing is written until the first tag.
 
-## Quick start
+## Install
+
+It needs Python 3.11+ and PySide6 6.10+. `ffmpeg` on `PATH` is optional: it makes the
+video thumbnails, and playback works without it.
+
+**From this checkout, without installing.** This uses the `py311` conda env; choose
+another with `ENV=name`, or with `MEDIA_TAGGER_PYTHON=/path/to/python`.
 
 ```bash
-make dev     # pip install -e '.[dev]' into the py311 conda env
-make bin     # writes bin/media-tagger, a launcher for this checkout
-make run
+make bin                       # writes bin/media-tagger (git-ignored)
+bin/media-tagger ~/Pictures
 ```
+
+**With pip.**
+
+```bash
+pip install .
+media-tagger
+```
+
+**In the app menu.** Whichever way it is installed, this adds a menu entry and icon for
+your user that start that installation, and offers Media Tagger under "Open with" for
+images and videos:
+
+```bash
+media-tagger --install-desktop     # from the checkout: make install-desktop
+media-tagger --uninstall-desktop
+```
+
+**As a system package.**
+
+```bash
+make deb                           # fresh venv, tests, PyInstaller
+sudo apt install ./dist/media-tagger_0.1.0_amd64.deb
+```
+
+The package puts a self-contained bundle (Python, Qt and the app) in `/opt/media-tagger`,
+the `media-tagger` command in `/usr/bin`, and the menu entry. Everything else comes from
+the distribution through the package's dependencies, so build it on the release you
+install it on.
+
+## Using it
+
+- **Open** folders or files: `media-tagger PATH...`, File > Open folder (Ctrl+O), or drop
+  them on the window. A folder brings its subfolders along unless Preferences say not to;
+  hidden files and folders are skipped. A single file opens its folder at that file.
+- **Tag.** Ctrl+T edits the tag set and Ctrl+N adds a tag. The first twenty tags get the
+  keys 1-9 and 0, then Alt+1 to Alt+0. A key turns its tag on or off for the current file,
+  or for every selected file. A new folder starts with the tag set you edited last.
+- **See the tags.** The tag panel lights up the current file's tags, H shows them over the
+  media itself, and every row in the file list marks its tags and whether it is reviewed.
+- **Review.** Enter marks the file reviewed and moves to the next; N jumps to the next
+  file not yet reviewed.
+- **Only look.** Ctrl+L locks tagging, so no key can change a tag.
+- **Filter** the list with Ctrl+F. Every term has to hold:
+
+  | Term          | Keeps files that                                          |
+  | ------------- | --------------------------------------------------------- |
+  | `rain`        | have "rain" in their path (case is ignored)               |
+  | `#night`      | have the tag named "night"                                |
+  | `is:tagged`   | have a tag; also `untagged`, `reviewed`, `unreviewed`, `image`, `video` |
+  | `-rain`, `-#night`, `-is:reviewed` | don't                                |
+
+- **Export** with Ctrl+E: CSV (a tag list per file, or a 0/1 column per tag), JSON, or a
+  folder per tag holding links to its files, the class-folder layout training scripts read.
+
+## Keys
+
+F1 lists every shortcut. The ones used most:
+
+| Keys                          | Action                                 |
+| ----------------------------- | -------------------------------------- |
+| 1-9, 0, Alt+1 to Alt+0        | Tag 1 to 20 on or off                  |
+| Enter / Shift+Enter           | Reviewed and next / toggle reviewed    |
+| `` ` ``                       | Copy the previous file's tags          |
+| Backspace, Delete             | Clear the file's tags                  |
+| Ctrl+Z / Ctrl+Shift+Z         | Undo / redo                            |
+| Down / Up, PgDown / PgUp      | Next / previous file                   |
+| Shift+Down / Shift+Up         | Extend the selection                   |
+| N / Shift+N                   | Next / previous file not reviewed      |
+| Space                         | Play / pause                           |
+| Right / Left                  | Next / previous frame                  |
+| Shift+Right / Shift+Left      | 1 second forward / back                |
+| Ctrl+Right / Ctrl+Left        | 10 seconds forward / back              |
+| Home / End                    | Start / end of the video               |
+| `]` / `[` / `\`               | Faster / slower / normal speed         |
+| R / M                         | Loop / mute                            |
+| Z / Shift+Z                   | Fit / actual size                      |
+| = / -                         | Zoom the media                         |
+| Ctrl+= / Ctrl+- / Ctrl+0      | Zoom the whole interface               |
+| Ctrl+Shift+D                  | Dark / light                           |
+| Ctrl+[ / Ctrl+]               | Show or hide the file list / tag panel |
+| F / F11                       | Focus mode / full screen               |
+
+## Looks
+
+Preferences (Ctrl+,) choose the theme, interface zoom, spacing and font. There are nine
+colour families, each with a dark and a light variant: Graphite (the default), Nord,
+Gruvbox, Solarized, Catppuccin, Everforest, Rosé Pine, Comfort and High contrast. Comfort
+is warm and low in blue, for long sessions; Everforest, Gruvbox and Solarized are soft on
+the eyes too.
+
+## Where things are kept
+
+| What                         | Where                                                  |
+| ---------------------------- | ------------------------------------------------------ |
+| A folder's tag set           | `<folder>/.media-tagger/tagset.json`                   |
+| Its tags                     | `<folder>/.media-tagger/tags.jsonl`                    |
+| The same, for a read-only folder | `~/.local/share/media-tagger/workspaces/<hash>/`   |
+| Settings                     | `~/.config/media-tagger/settings.ini`                  |
+| The tag set new folders get  | `~/.config/media-tagger/default-tagset.json`           |
+| Thumbnails                   | `~/.cache/media-tagger/` (safe to delete)              |
+
+Media files are never changed. `tags.jsonl` only grows: each line is one file's state
+after a change, and the last line for a file wins. Undo appends the earlier state again,
+so the record of who tagged what, and when, is kept.
+
+## Development
+
+```bash
+make dev      # pip install -e '.[dev]' into the env
+make test     # pytest, offscreen
+make lint     # ruff
+make help     # every target
+```
+
+[CLAUDE.md](CLAUDE.md) has the rules the code keeps: layering, storage, sizing and tests.

@@ -1,0 +1,56 @@
+# Media Tagger: notes for working on the code
+
+PySide6 desktop app that tags images and videos per file. Its own git repo inside
+`my_repo/apps/`.
+
+## Commands
+
+```bash
+PY=$(scripts/env-python.sh)     # the py311 conda env's Python; pass a name for another
+make test                       # pytest, offscreen (tests/conftest.py sets QT_QPA_PLATFORM)
+make lint                       # ruff check + format --check on src, tests, packaging
+make bin && bin/media-tagger    # run this checkout
+make deb                        # dist/*.deb; slow, run it in the background
+```
+
+The package is not installed in the env: pytest finds it through `pythonpath = ["src"]`.
+
+## Layering
+
+`core` (no Qt) -> `media` -> `theme` -> `ui` -> `app`. `tests/test_layering.py` holds the
+modules that must never import Qt; a new Qt-free module goes on that list.
+
+## Rules the code keeps
+
+- **Storage.** Nothing is written until the first edit, so viewing leaves no trace.
+  `tags.jsonl` is append-only and folded last-line-wins; undo appends, never rewrites.
+  Every whole-file write goes through `core/atomic.write_text_atomic`. A read-only media
+  folder falls back to `paths.data_dir() / "workspaces"`.
+- **Sizing.** No raw pixel sizes in widgets: ask `theme.metrics.px()` (or `pad()` for
+  spacing) so interface zoom and density reach everything.
+- **Keys.** Actions live on the main window. Line edits claim Return, Enter and Escape
+  through `ui/keys.keep_keys`. The filter and add-tag fields take `ClickFocus`, so the
+  digit keys tag instead of typing.
+- **Library filter.** Filter changes go through `_rows_filter_change()`
+  (`beginFilterChange`/`endFilterChange(Direction.Rows)`, PySide6 6.10+). The current and
+  selected files stay pinned, visible under any filter.
+- **Themes.** `ThemeManager.set_appearance` debounces; pass `immediate=True` when the
+  change must show now.
+
+## Tests
+
+- Hold windows in a fixture: `qtbot.addWidget` keeps only a weak reference.
+- Key tests need an active window: `with qtbot.waitActive(window): window.show()`.
+- Use the `theme` fixture from `conftest.py`. It flushes deferred deletes before clearing
+  the app style sheet; without that, Qt's style-sheet cache can touch freed widgets and
+  crash a later test.
+- `isolated_home` (autouse) points HOME and the XDG folders at a temp dir.
+
+## Packaging
+
+- `media-tagger --install-desktop` writes the menu entry for the installation that ran it
+  (`desktop.launch_command`); the bin/ launcher passes itself in `MEDIA_TAGGER_EXEC`.
+- `packaging/media-tagger.spec` keeps system libraries out of the PyInstaller bundle;
+  `packaging/deb_depends.py` turns what the bundle loads into `Depends` with
+  dpkg-shlibdeps. Bundling a system library (glibc's libmvec, OpenSSL) pins the package
+  to one release and cuts it off from security updates.
