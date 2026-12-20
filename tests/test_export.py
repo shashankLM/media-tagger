@@ -82,6 +82,18 @@ def test_unknown_tag_ids_are_written_raw_not_dropped(workspace: Workspace, tmp_p
     assert _read_csv(out)[2] == ["c.png", "image", "1", "mystery"]
 
 
+def test_one_hot_csv_gives_unknown_tag_ids_a_column_too(
+    workspace: Workspace, tmp_path: Path
+) -> None:
+    workspace.set_tags(["c.png"], frozenset({"mystery"}))
+    out = tmp_path / "tags.csv"
+    export_csv(workspace, out, one_hot=True)
+    header, first, second, _ = _read_csv(out)
+    assert header == ["path", "kind", "reviewed", "Night", "Rain", "mystery"]
+    assert first == ["a.jpg", "image", "0", "1", "1", "0"]
+    assert second == ["c.png", "image", "1", "0", "0", "1"]
+
+
 def test_tag_folders_hold_a_symlink_per_tag(workspace: Workspace, tmp_path: Path) -> None:
     out = tmp_path / "out"
     assert export_tag_folders(workspace, out) == 3
