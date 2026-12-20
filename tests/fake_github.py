@@ -7,6 +7,7 @@ import io
 import json
 import threading
 import zipfile
+from collections.abc import Mapping
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import NamedTuple
@@ -27,7 +28,7 @@ class FakeGitHub:
     """Serves ``/api/v3`` as GitHub Enterprise does, and archives that redirect elsewhere."""
 
     def __init__(self) -> None:
-        self.history: list[tuple[str, str, dict[str, str]]] = []
+        self.history: list[tuple[str, str, Mapping[str, str | bytes]]] = []
         self.requests: list[Seen] = []
         #: Paths answered with this status and body instead, to act out a refusal.
         self.refusals: dict[str, tuple[int, bytes]] = {}
@@ -41,7 +42,7 @@ class FakeGitHub:
         self._server.shutdown()
         self._server.server_close()
 
-    def publish(self, message: str, files: dict[str, str]) -> str:
+    def publish(self, message: str, files: Mapping[str, str | bytes]) -> str:
         """Make a commit of ``files`` on main, and return its id."""
         commit = hashlib.sha1(f"{len(self.history)} {message}".encode()).hexdigest()
         self.history.append((commit, message, files))
