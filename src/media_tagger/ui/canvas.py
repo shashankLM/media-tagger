@@ -119,6 +119,10 @@ class MediaCanvas(QWidget):
         return self._image
 
     @property
+    def crop_rule(self) -> CropRule | None:
+        return self._crop_rule
+
+    @property
     def crop(self) -> QRect | None:
         """The part of the picture on show, or None for all of it."""
         return self._crop

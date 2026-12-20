@@ -1,4 +1,4 @@
-"""The status bar: progress counts, canvas zoom, interface size and view-only state."""
+"""The status bar: progress counts, canvas zoom and crop, interface size, view-only state."""
 
 from __future__ import annotations
 
@@ -16,11 +16,14 @@ class StatusBar(QStatusBar):
         self._location = QLabel()
         self._counts = QLabel()
         self._zoom = QLabel()
+        self._crop = QLabel()
         self._scale = QLabel()
         self._lock = QLabel("View only")
-        for label in (self._location, self._counts, self._zoom, self._scale, self._lock):
+        labels = (self._location, self._counts, self._zoom, self._crop, self._scale, self._lock)
+        for label in labels:
             self.addPermanentWidget(label)
         self._location.hide()
+        self._crop.hide()
         self._scale.hide()
         self._lock.hide()
 
@@ -34,6 +37,11 @@ class StatusBar(QStatusBar):
 
     def set_zoom(self, text: str) -> None:
         self._zoom.setText(text)
+
+    def set_crop(self, text: str, detail: str = "") -> None:
+        self._crop.setText(text)
+        self._crop.setToolTip(detail)
+        self._crop.setVisible(bool(text))
 
     def set_ui_scale(self, scale: float) -> None:
         self._scale.setText(f"Interface {round(scale * 100)}%")
