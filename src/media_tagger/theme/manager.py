@@ -18,7 +18,7 @@ from PySide6.QtWidgets import QApplication, QStyleFactory
 from media_tagger.core import paths
 from media_tagger.theme import icons
 from media_tagger.theme.appearance import Appearance, Metrics
-from media_tagger.theme.palettes import Palette, family
+from media_tagger.theme.palettes import FAMILIES, Palette, family
 from media_tagger.theme.qss import stylesheet
 
 log = logging.getLogger(__name__)
@@ -111,6 +111,12 @@ class ThemeManager(QObject):
 
     def toggle_dark(self) -> None:
         self.set_appearance(replace(self.appearance, dark=not self.appearance.dark), immediate=True)
+
+    def cycle_family(self, steps: int) -> None:
+        """Move ``steps`` along the theme families in menu order, wrapping around."""
+        keys = list(FAMILIES)
+        index = (keys.index(self.appearance.family) + steps) % len(keys)
+        self.set_appearance(replace(self.appearance, family=keys[index]), immediate=True)
 
     def _arrows(self, colors: Palette, metrics: Metrics) -> dict[str, str]:
         folder, size = paths.cache_dir() / "theme", metrics.px(10)

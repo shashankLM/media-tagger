@@ -19,6 +19,7 @@ from media_tagger.core.taglog import Annotation, TagLog
 from media_tagger.core.tagset import TagSet
 from media_tagger.core.workspace import DATA_DIR_NAME, LOG_FILE, TAGSET_FILE
 from media_tagger.theme.manager import ThemeManager
+from media_tagger.theme.palettes import FAMILIES
 from media_tagger.ui.cheatsheet import ShortcutSheet
 from media_tagger.ui.crop_dialog import CropRuleDialog
 from media_tagger.ui.export_dialog import ExportDialog
@@ -649,3 +650,19 @@ def test_a_closed_dialog_is_freed(
     window.commands[action_id].trigger()
     QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     assert window.findChildren(dialog_type) == []
+
+
+def test_t_steps_to_the_next_theme_and_says_which(
+    qtbot: QtBot, window: MainWindow, theme: ThemeManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    toasts: list[str] = []
+    monkeypatch.setattr(window.canvas, "toast", lambda text, *_: toasts.append(text))
+    keys = list(FAMILIES)
+    start = keys.index(theme.appearance.family)
+    following = keys[(start + 1) % len(keys)]
+    qtbot.keyClick(window.library.view, Qt.Key.Key_T)
+    assert theme.appearance.family == following
+    assert toasts == [f"{FAMILIES[following].label} theme"]
+    assert Settings().appearance().family == following
+    qtbot.keyClick(window.library.view, Qt.Key.Key_T, Qt.KeyboardModifier.ShiftModifier)
+    assert theme.appearance.family == keys[start]

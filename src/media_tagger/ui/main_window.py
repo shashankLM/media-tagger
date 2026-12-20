@@ -349,6 +349,8 @@ class MainWindow(QMainWindow):
             "ui_zoom_out": lambda: self._theme.zoom(-1),
             "ui_zoom_reset": self._theme.reset_zoom,
             "toggle_dark": self._theme.toggle_dark,
+            "next_theme": lambda: self._cycle_theme(1),
+            "previous_theme": lambda: self._cycle_theme(-1),
             "next": lambda: self.go_by(1),
             "previous": lambda: self.go_by(-1),
             "extend_next": lambda: self.go_by(1, extend=True),
@@ -944,6 +946,10 @@ class MainWindow(QMainWindow):
     def _choose_family(self, action: QAction) -> None:
         family = str(action.data())
         self._theme.set_appearance(replace(self._theme.appearance, family=family), immediate=True)
+
+    def _cycle_theme(self, steps: int) -> None:
+        self._theme.cycle_family(steps)
+        self._canvas.toast(f"{FAMILIES[self._theme.appearance.family].label} theme")
 
     def _toggle_panel(self, action_id: str, visible: bool) -> None:
         if visible and self.commands["focus_mode"].isChecked():
