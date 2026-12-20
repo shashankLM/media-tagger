@@ -20,6 +20,7 @@ lock again; switching folders or closing lets it go.
 from __future__ import annotations
 
 import itertools
+import shlex
 import threading
 from collections import Counter
 from collections.abc import Callable, Sequence
@@ -49,7 +50,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from media_tagger import APP_NAME, __version__
+from media_tagger import APP_NAME, __version__, desktop
 from media_tagger.core.defaults import load_default_tagset, save_default_tagset
 from media_tagger.core.media import (
     IMAGE_EXTENSIONS,
@@ -360,6 +361,8 @@ class MainWindow(QMainWindow):
             "new_tag": self._tags.focus_add,
             "edit_tagset": self._edit_tagset,
             "shortcuts": self._show_shortcuts,
+            "add_to_app_menu": self._add_to_app_menu,
+            "remove_from_app_menu": self._remove_from_app_menu,
             "about": self._about,
             "escape": self._escape,
         }
@@ -910,6 +913,30 @@ class MainWindow(QMainWindow):
             f"<h3>{APP_NAME} {__version__}</h3>"
             "<p>Tag images and videos at the file level, or just view them.</p>"
             "<p>Tags are saved next to the media, in a <code>.media-tagger</code> folder.</p>",
+        )
+
+    def _add_to_app_menu(self) -> None:
+        entry, _ = desktop.installed_files()
+        updating = entry.is_file()
+        try:
+            desktop.install()
+        except OSError as error:
+            self._status.say(f"Couldn't add {APP_NAME} to the app menu: {error}")
+            return
+        command = shlex.join(desktop.launch_command())
+        done = f"Updated {APP_NAME} in" if updating else f"Added {APP_NAME} to"
+        self._status.say(f"{done} the app menu: it starts {command}")
+
+    def _remove_from_app_menu(self) -> None:
+        try:
+            removed = desktop.uninstall()
+        except OSError as error:
+            self._status.say(f"Couldn't remove {APP_NAME} from the app menu: {error}")
+            return
+        self._status.say(
+            f"Removed {APP_NAME} from the app menu"
+            if removed
+            else f"{APP_NAME} wasn't in the app menu"
         )
 
     # -- showing the current file ---------------------------------------------------------------

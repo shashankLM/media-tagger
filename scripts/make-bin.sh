@@ -1,13 +1,14 @@
 #!/bin/sh
 # Create bin/media-tagger: a launcher that runs this checkout with a conda env's Python
-# (py311 by default), whether or not media-tagger is installed in that env. bin/ is git-ignored.
+# (py311 by default, else python3 from PATH), whether or not media-tagger is installed
+# there. bin/ is git-ignored.
 #
 # Usage: scripts/make-bin.sh [ENV_NAME]
 #        MEDIA_TAGGER_PYTHON=/path/to/python scripts/make-bin.sh
 set -eu
 
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
-python=$("$root/scripts/env-python.sh" "${1:-py311}")
+python=$("$root/scripts/env-python.sh" ${1:+"$1"})
 
 die() {
     echo "make-bin: $*" >&2

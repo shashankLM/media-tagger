@@ -68,6 +68,21 @@ def test_the_launcher_variable_wins(monkeypatch: pytest.MonkeyPatch) -> None:
     assert launch_command() == ["/checkout/bin/media-tagger"]
 
 
+def test_the_launcher_variable_may_be_a_command_line(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MEDIA_TAGGER_EXEC", "/usr/bin/python3 '/home/me/My Apps/main.py'")
+    assert launch_command() == ["/usr/bin/python3", "/home/me/My Apps/main.py"]
+
+
+def test_a_launcher_path_with_spaces_stays_one_word(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    launcher = tmp_path / "My Apps" / "media-tagger"
+    launcher.parent.mkdir()
+    launcher.write_text("#!/bin/sh\n", encoding="utf-8")
+    monkeypatch.setenv("MEDIA_TAGGER_EXEC", str(launcher))
+    assert launch_command() == [str(launcher)]
+
+
 def test_the_script_beside_this_python_comes_next(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

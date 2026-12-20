@@ -9,29 +9,34 @@ viewer: nothing is written until the first tag.
 It needs Python 3.11+ and PySide6 6.10+. `ffmpeg` on `PATH` is optional: it makes the
 video thumbnails, and playback works without it.
 
-**From this checkout, without installing.** This uses the `py311` conda env; choose
-another with `ENV=name`, or with `MEDIA_TAGGER_PYTHON=/path/to/python`.
+**From this checkout.** Any of these works straight away:
 
 ```bash
-make bin                       # writes bin/media-tagger (git-ignored)
+python main.py ~/Pictures          # any Python with PySide6; installs nothing
+scripts/make-bin.sh                # writes bin/media-tagger (git-ignored), then:
 bin/media-tagger ~/Pictures
+python -m pip install -e .         # puts the media-tagger command in that Python
+media-tagger ~/Pictures
 ```
 
-**With pip.**
+`scripts/make-bin.sh` (or `make bin`) uses the `py311` conda env, or `python3` when there
+is no such env; give it another env's name, or set `MEDIA_TAGGER_PYTHON=/path/to/python`.
+`pip install .` installs a copy instead of linking to the checkout.
+
+**In the app menu.** In the app, Help > Add Media Tagger to the app menu adds a menu entry
+and the app icon for your user. The entry starts the installation the window runs from
+(main.py, bin/media-tagger, the pip command or the .deb) and offers Media Tagger under
+"Open with" for images and videos; Help > Remove Media Tagger from the app menu takes it
+out again. From a terminal:
 
 ```bash
-pip install .
-media-tagger
-```
-
-**In the app menu.** Whichever way it is installed, this adds a menu entry and icon for
-your user that start that installation, and offers Media Tagger under "Open with" for
-images and videos:
-
-```bash
-media-tagger --install-desktop     # from the checkout: make install-desktop
+scripts/install-desktop.sh         # through bin/media-tagger, made if missing; --remove
+media-tagger --install-desktop     # or: python main.py --install-desktop
 media-tagger --uninstall-desktop
 ```
+
+On GNOME under Wayland the dock shows the app's icon once the menu entry exists, since it
+finds the icon through that entry.
 
 **As a system package.**
 

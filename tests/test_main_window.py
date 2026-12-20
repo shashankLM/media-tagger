@@ -11,6 +11,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QLabel
 from pytestqt.qtbot import QtBot
 
+from media_tagger import desktop
 from media_tagger.core.taglog import Annotation
 from media_tagger.core.tagset import TagSet
 from media_tagger.core.workspace import DATA_DIR_NAME, LOG_FILE, TAGSET_FILE
@@ -379,3 +380,24 @@ def test_right_arrow_on_a_video_steps_one_frame(
     qtbot.keyClick(window.library.view, Qt.Key.Key_Right)
     qtbot.waitUntil(lambda: player.frame_index == start + 1, timeout=5_000)
     assert window.current is not None and window.current.rel == "zz-clip.mp4"
+
+
+def test_the_help_menu_adds_and_removes_the_app_menu_entry(
+    window: MainWindow, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MEDIA_TAGGER_EXEC", "/checkout/bin/media-tagger")
+    entry, icon = desktop.installed_files()
+    status = window.statusBar()
+    window.commands["add_to_app_menu"].trigger()
+    assert entry.is_file() and icon.is_file()
+    assert "Exec=/checkout/bin/media-tagger %F" in entry.read_text(encoding="utf-8")
+    assert status.currentMessage() == (
+        "Added Media Tagger to the app menu: it starts /checkout/bin/media-tagger"
+    )
+    window.commands["add_to_app_menu"].trigger()
+    assert status.currentMessage().startswith("Updated Media Tagger in the app menu")
+    window.commands["remove_from_app_menu"].trigger()
+    assert not entry.exists() and not icon.exists()
+    assert status.currentMessage() == "Removed Media Tagger from the app menu"
+    window.commands["remove_from_app_menu"].trigger()
+    assert status.currentMessage() == "Media Tagger wasn't in the app menu"
