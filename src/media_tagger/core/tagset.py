@@ -171,7 +171,7 @@ class TagSet:
     def load(cls, path: Path) -> TagSet:
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-        except json.JSONDecodeError as error:
+        except (UnicodeDecodeError, json.JSONDecodeError) as error:
             raise TagSetError(f"{path} isn't valid JSON: {error}") from error
         return cls.from_json(data)
 

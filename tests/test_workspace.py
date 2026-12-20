@@ -168,10 +168,11 @@ def test_deleting_a_tag_strips_it_everywhere_and_clears_undo(folder: Path) -> No
     assert reopened.annotation("a.jpg").tags == {"rain"}
 
 
-def test_an_unreadable_tag_set_file_is_an_error_not_a_guess(folder: Path) -> None:
+@pytest.mark.parametrize("content", [b"{", b'{"name": "Caf\xe9", "tags": []}'])
+def test_an_unreadable_tag_set_file_is_an_error_not_a_guess(folder: Path, content: bytes) -> None:
     data = folder / DATA_DIR_NAME
     data.mkdir()
-    (data / TAGSET_FILE).write_text("{", encoding="utf-8")
+    (data / TAGSET_FILE).write_bytes(content)
     with pytest.raises(TagSetError):
         _open(folder)
 
