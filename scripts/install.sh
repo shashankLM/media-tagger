@@ -29,7 +29,7 @@ case ${XDG_DATA_HOME:-} in
 /*) data_home=$XDG_DATA_HOME ;;
 *) data_home=$HOME/.local/share ;;
 esac
-# These paths must stay in step with update.install_clone() and update.RECORD_NAME.
+# These paths must stay in step with update.install_source() and update.RECORD_NAME.
 app_dir=$data_home/media-tagger
 source_dir=$app_dir/source
 venv=$app_dir/venv

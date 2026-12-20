@@ -74,7 +74,7 @@ def _answer_no(script: Path, **env: str) -> subprocess.CompletedProcess[str]:
 def test_the_script_installs_where_the_updater_looks() -> None:
     result = _run("--help")
     assert result.returncode == 0, result.stderr
-    assert f"in {update.install_clone().parent}." in result.stdout
+    assert f"in {update.install_source().parent}." in result.stdout
 
 
 def test_unknown_options_are_refused() -> None:
@@ -90,7 +90,7 @@ def test_saying_no_to_the_install_changes_nothing() -> None:
     assert result.returncode == 0, result.stdout
     assert "Install Media Tagger? [Y/n]" in result.stdout
     assert "Nothing was changed." in result.stdout
-    assert not update.install_clone().parent.exists()
+    assert not update.install_source().parent.exists()
 
 
 @pytest.mark.skipif(shutil.which("script") is None, reason="script(1) gives it a terminal")
@@ -114,7 +114,7 @@ class _UserInstall:
     """The files an install leaves, with a stand-in for the installed command."""
 
     def __init__(self, home: Path) -> None:
-        self.app_dir = update.install_clone().parent
+        self.app_dir = update.install_source().parent
         self.venv = self.app_dir / "venv"
         self.program = self.venv / "bin" / "media-tagger"
         self.link = home / ".local" / "bin" / "media-tagger"
@@ -122,7 +122,7 @@ class _UserInstall:
         self.tags = self.app_dir / "workspaces" / "0123456789abcdef" / "tags.jsonl"
         for path in (self.program, self.link, self.entry, self.icon, self.tags):
             path.parent.mkdir(parents=True, exist_ok=True)
-        update.install_clone().mkdir()
+        update.install_source().mkdir()
         self.program.write_text(
             f'#!/bin/sh\n[ "$1" = --uninstall-desktop ] && rm -f "{self.entry}" "{self.icon}"\n',
             encoding="utf-8",
@@ -139,7 +139,7 @@ def test_uninstall_takes_away_the_install_and_keeps_tags(isolated_home: Path) ->
     result = _run("--uninstall")
     assert result.returncode == 0, result.stderr
     assert "Settings and tags are kept" in result.stdout
-    for path in (installed.venv, update.install_clone(), installed.entry, installed.icon):
+    for path in (installed.venv, update.install_source(), installed.entry, installed.icon):
         assert not path.exists(), path
     assert not installed.link.is_symlink()
     assert installed.tags.is_file()
@@ -163,7 +163,7 @@ def test_uninstall_with_nothing_installed_says_so() -> None:
     result = _run("--uninstall")
     assert result.returncode == 0, result.stderr
     assert result.stdout == (
-        f"Media Tagger isn't installed in {update.install_clone().parent}: nothing to remove.\n"
+        f"Media Tagger isn't installed in {update.install_source().parent}: nothing to remove.\n"
     )
 
 
@@ -200,7 +200,7 @@ def github() -> Iterator[FakeGitHub]:
 
 def _venv_with_pip_stand_in() -> Path:
     """The install's venv, made already, with a pip that notes what it was to install."""
-    venv = update.install_clone().parent / "venv"
+    venv = update.install_source().parent / "venv"
     subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
     python = venv / "bin" / "python"
     purelib = subprocess.run(
@@ -232,25 +232,25 @@ def test_the_install_command_takes_a_snapshot_of_main_even_with_git_at_hand(
     assert f"Getting main from {github.web}/archive/refs/heads/main.zip" in result.stdout
     assert f"Media Tagger {first[:7]} is installed." in result.stdout
     assert update.read_record(venv) == Installation(
-        Method.USER_ARCHIVE, installed=first, repo=github.repo
+        Method.USER_INSTALL, installed=first, repo=github.repo
     )
-    assert os.access(update.install_clone() / "scripts" / "install.sh", os.X_OK)
-    assert not (update.install_clone() / ".git").exists()
+    assert os.access(update.install_source() / "scripts" / "install.sh", os.X_OK)
+    assert not (update.install_source() / ".git").exists()
 
     second = github.publish("second", _app_files("second"))
     result = _run(piped=True, PATH=path)
     assert result.returncode == 0, result.stderr
     assert f"Media Tagger {second[:7]} is installed." in result.stdout
     assert update.read_record(venv) == Installation(
-        Method.USER_ARCHIVE, installed=second, repo=github.repo
+        Method.USER_INSTALL, installed=second, repo=github.repo
     )
     assert json.loads((venv / "pip-installs.json").read_text()) == ["# first\n", "# second\n"]
-    assert (update.install_clone() / "pyproject.toml").read_text() == "# second\n"
+    assert (update.install_source() / "pyproject.toml").read_text() == "# second\n"
 
 
 def test_running_it_again_turns_a_clone_install_into_a_snapshot(github: FakeGitHub) -> None:
     venv = _venv_with_pip_stand_in()
-    clone = update.install_clone()
+    clone = update.install_source()
     (clone / ".git").mkdir(parents=True)
     record = {"clone": str(clone), "commit": "a" * 40}
     (venv / update.RECORD_NAME).write_text(json.dumps(record), encoding="utf-8")
@@ -260,7 +260,7 @@ def test_running_it_again_turns_a_clone_install_into_a_snapshot(github: FakeGitH
     assert "This installs Media Tagger" not in result.stdout
     assert f"Media Tagger {first[:7]} is installed." in result.stdout
     assert update.read_record(venv) == Installation(
-        Method.USER_ARCHIVE, installed=first, repo=github.repo
+        Method.USER_INSTALL, installed=first, repo=github.repo
     )
     assert not (clone / ".git").exists()
 
@@ -277,11 +277,11 @@ def test_the_installed_script_updates_from_its_record_in_a_home_kept_in_git(
         ["git", "-C", str(isolated_home), "remote", "add", "origin", dotfiles], check=True
     )
     second = github.publish("second", _app_files("second"))
-    result = _run(script=update.install_clone() / "scripts" / "install.sh")
+    result = _run(script=update.install_source() / "scripts" / "install.sh")
     assert result.returncode == 0, result.stderr
     assert f"Media Tagger {second[:7]} is installed." in result.stdout
     assert update.read_record(venv) == Installation(
-        Method.USER_ARCHIVE, installed=second, repo=github.repo
+        Method.USER_INSTALL, installed=second, repo=github.repo
     )
 
 
@@ -289,7 +289,7 @@ def test_without_curl_or_wget_it_says_what_it_needs(tmp_path: Path) -> None:
     result = _run(PATH=_path_without(tmp_path / "bin", "curl", "wget"))
     assert result.returncode == 1
     assert "downloads with curl or wget, and neither is installed" in result.stderr
-    assert not update.install_clone().parent.exists()
+    assert not update.install_source().parent.exists()
 
 
 def test_it_wants_the_repository_on_the_web(tmp_path: Path) -> None:
@@ -297,4 +297,4 @@ def test_it_wants_the_repository_on_the_web(tmp_path: Path) -> None:
     result = _run(MEDIA_TAGGER_REPO=str(bare))
     assert result.returncode == 1
     assert f"{bare} isn't a web address" in result.stderr
-    assert not update.install_clone().parent.exists()
+    assert not update.install_source().parent.exists()

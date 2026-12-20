@@ -74,7 +74,7 @@ def _places() -> dict[str, Path]:
         "default_tagset": paths.config_dir() / DEFAULT_TAGSET_FILE,
         "cache": paths.cache_dir(),
         "workspaces": fallback_root(),
-        "install": update.install_clone(),
+        "install": update.install_source(),
     }
 
 
