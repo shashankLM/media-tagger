@@ -16,13 +16,42 @@ folder and next to the media rather than with the app
 
 | Way | Start it with | Needs | How to update |
 | --- | --- | --- | --- |
-| [Run the checkout](#run-the-checkout) | `python main.py` | Python 3.11+ with PySide6 6.10+ | `git pull` |
-| [bin launcher](#bin-launcher) | `bin/media-tagger` | the same, in a conda env or `python3` | `git pull` |
-| [pip install](#pip-install) | `media-tagger` | Python 3.11+ | `git pull`; a copy: `pip install .` again |
+| [User install](#user-install) | `media-tagger` or the app menu | git; Python 3.11+ or uv | Help > Update Media Tagger… |
+| [Run the checkout](#run-the-checkout) | `python main.py` | Python 3.11+ with PySide6 6.10+ | `git pull` or Help > Update |
+| [bin launcher](#bin-launcher) | `bin/media-tagger` | the same, in a conda env or `python3` | `git pull` or Help > Update |
+| [pip install](#pip-install) | `media-tagger` | Python 3.11+ | linked: as the checkout; a copy: `pip install .` again |
 | [System package](#system-package) | `media-tagger` or the app menu | sudo | `make deb`, `sudo apt install --reinstall` |
 
 Any of them can put itself in the app menu: see [App menu entry](#app-menu-entry). `ffmpeg`
 on `PATH` is optional: it makes the video thumbnails, and playback works without it.
+
+### User install
+
+One command installs Media Tagger for you, without sudo, and the app updates itself from
+then on. It is the one to give people:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/shashankLM/media-tagger/main/scripts/install.sh | sh
+```
+
+`wget -qO- <the same URL> | sh` works too, and so does `scripts/install.sh` in a checkout.
+It says what it is about to do and asks first, then puts a clone of `main` and a Python
+environment for it in `~/.local/share/media-tagger`, the `media-tagger` command in
+`~/.local/bin`, and the app menu entry with its icon. The environment remembers how it was
+installed, which is how Help > Update knows what to do.
+
+It needs git, and Python 3.11 or newer that can make a venv. Where `python3` can't (Ubuntu
+keeps that in `python3-venv`, which needs sudo), it offers to download
+[uv](https://docs.astral.sh/uv/) into `~/.local/bin`, which brings a Python of its own,
+also without sudo. `--yes` answers every question; `MEDIA_TAGGER_PYTHON` names the Python
+to use and `MEDIA_TAGGER_REPO` the repository to install from.
+
+**Update:** Help > Update Media Tagger… lists what is new on `main`, installs it and
+offers to restart into it. `media-tagger --update` updates it from a terminal, and so does
+running the install command again.
+
+**Remove:** `sh ~/.local/share/media-tagger/source/scripts/install.sh --uninstall`, or the
+install command with `sh -s -- --uninstall` in place of `sh`. Settings and tags stay.
 
 ### Run the checkout
 
@@ -32,7 +61,10 @@ Any Python with PySide6 runs the app straight from the checkout and installs not
 python main.py ~/Pictures
 ```
 
-**Update:** `git pull`. The next start runs the new code.
+**Update:** `git pull`, or Help > Update Media Tagger… (`python main.py --update` in a
+terminal), which brings a checkout of `main` up to `origin`'s. It leaves alone a
+checkout that is on another branch, has uncommitted changes or has commits of its own,
+and says why. The next start runs the new code.
 
 ### bin launcher
 
@@ -45,7 +77,8 @@ The launcher runs the checkout with the `py311` conda env's Python, or `python3`
 is no such env. Give `scripts/make-bin.sh` another env's name, or set
 `MEDIA_TAGGER_PYTHON=/path/to/python`; `make dev` installs PySide6 into that Python.
 
-**Update:** `git pull`. Make the launcher again only to switch it to another Python.
+**Update:** `git pull`, or Help > Update Media Tagger…, as for the checkout. Make the
+launcher again only to switch it to another Python.
 
 ### pip install
 
@@ -56,9 +89,10 @@ media-tagger ~/Pictures
 
 `python -m pip install .` installs a copy of the code instead of linking to it.
 
-**Update:** `git pull` is enough for the linked (`-e`) install; a copy needs
-`python -m pip install .` again afterwards. When the dependencies in `pyproject.toml`
-change, run the install again either way.
+**Update:** the linked (`-e`) install updates like the checkout: `git pull` or Help >
+Update Media Tagger…. A copy needs `python -m pip install .` again after `git pull`, and
+Help > Update shows those steps. When the dependencies in `pyproject.toml` change, run the
+install again either way.
 
 ### System package
 
@@ -74,7 +108,7 @@ install it on.
 
 **Update:** `make deb` packages the checked-out code. Get the code you want installed
 (`git pull`, or check out a branch), build again, install over the old package and
-restart the app:
+restart the app. Help > Update Media Tagger… shows these steps too:
 
 ```bash
 make deb
@@ -219,7 +253,11 @@ Ctrl+Shift+D switches between those.
 | The same, for a read-only folder | `~/.local/share/media-tagger/workspaces/<hash>/`   |
 | Settings and crop rules      | `~/.config/media-tagger/settings.ini`                  |
 | The tag set new folders get  | `~/.config/media-tagger/default-tagset.json`           |
-| Thumbnails                   | `~/.cache/media-tagger/` (safe to delete)              |
+| Thumbnails and theme images  | `~/.cache/media-tagger/` (safe to delete)              |
+| The user install             | `~/.local/share/media-tagger/source` and `venv`        |
+
+Help > Reset Media Tagger… removes the settings, the default tag set and the cache, then
+starts again as if just installed. It never removes tags.
 
 Media files are never changed. `tags.jsonl` only grows: each line is one file's state
 after a change, and the last line for a file wins. Undo appends the earlier state again,

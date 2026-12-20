@@ -20,6 +20,7 @@ lock again; switching folders or closing lets it go.
 from __future__ import annotations
 
 import itertools
+import logging
 import shlex
 import threading
 from collections import Counter
@@ -28,7 +29,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QProcess, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QAction,
     QActionGroup,
@@ -51,6 +52,7 @@ from PySide6.QtWidgets import (
 )
 
 from media_tagger import APP_NAME, __version__, desktop
+from media_tagger.core import reset
 from media_tagger.core.crop import CropRule
 from media_tagger.core.defaults import load_default_tagset, save_default_tagset
 from media_tagger.core.media import (
@@ -78,12 +80,14 @@ from media_tagger.ui.folder_lock import FolderLock
 from media_tagger.ui.guide import TaggingGuide
 from media_tagger.ui.library import LibraryPanel
 from media_tagger.ui.preferences import PreferencesDialog
+from media_tagger.ui.reset_dialog import ResetDialog
 from media_tagger.ui.settings import Settings
 from media_tagger.ui.status import StatusBar
 from media_tagger.ui.tag_panel import TagPanel, TagRow
 from media_tagger.ui.tagset_editor import TagSetEditor
-from media_tagger.ui.text import plural
+from media_tagger.ui.text import human_size, plural
 from media_tagger.ui.transport import SPEEDS, Transport, format_time, speed_label
+from media_tagger.ui.update_dialog import UpdateDialog
 
 PREFETCH_AHEAD = 3
 PREFETCH_BEHIND = 1
@@ -93,6 +97,8 @@ PANEL_WIDTH = 280
 #: A side panel dragged narrower than this is treated as collapsed when shown again.
 MIN_PANEL_WIDTH = 120
 _PANELS = (("toggle_library", 0), ("toggle_tags", 2))
+
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, eq=False)
@@ -151,15 +157,6 @@ def _lock(root: Path, held: FolderLock | None) -> tuple[FolderLock | None, str]:
         return None, str(error)
 
 
-def human_size(size: int) -> str:
-    value = float(size)
-    for unit in ("bytes", "KB", "MB", "GB"):
-        if value < 1024:
-            return f"{size} bytes" if unit == "bytes" else f"{value:.1f} {unit}"
-        value /= 1024
-    return f"{value:.1f} TB"
-
-
 def _state(have: int, total: int) -> Qt.CheckState:
     if total and have == total:
         return Qt.CheckState.Checked
@@ -196,6 +193,7 @@ class MainWindow(QMainWindow):
         self._panel_scale = theme.appearance.scale
         self._sheet: ShortcutSheet | None = None
         self._guide: TaggingGuide | None = None
+        self._updates: UpdateDialog | None = None
 
         self._thumbnails = ThumbnailCache(self)
         self._images = ImageLoader(self)
@@ -379,8 +377,10 @@ class MainWindow(QMainWindow):
             "edit_crop": self._edit_crop,
             "guide": self._show_guide,
             "shortcuts": self._show_shortcuts,
+            "update": self._show_updates,
             "add_to_app_menu": self._add_to_app_menu,
             "remove_from_app_menu": self._remove_from_app_menu,
+            "reset": self._reset,
             "about": self._about,
             "escape": self._escape,
         }
@@ -1049,6 +1049,55 @@ class MainWindow(QMainWindow):
         self._sheet.raise_()
         self._sheet.activateWindow()
 
+    def _show_updates(self) -> None:
+        if self._updates is None:
+            self._updates = UpdateDialog(self._theme, self)
+            self._updates.restart_requested.connect(self._restart)
+        self._updates.start()
+        self._updates.show()
+        self._updates.raise_()
+        self._updates.activateWindow()
+
+    def _restart(self) -> None:
+        """Start this installation again in the folder open now, then close this window."""
+        command = desktop.launch_command()
+        folders = [str(path) for path in self._last_open[0]] if self._last_open else []
+        started, _ = QProcess.startDetached(command[0], [*command[1:], *folders])
+        if not started:
+            self._status.say(f"Couldn't start {shlex.join(command)}: start {APP_NAME} again")
+            return
+        self.close()
+
+    def _reset(self) -> None:
+        dialog = ResetDialog(self._theme, self)
+        try:
+            if not dialog.exec():
+                return
+            settings, cache = dialog.settings_box.isChecked(), dialog.cache_box.isChecked()
+        finally:
+            dialog.deleteLater()
+        self._reset_and_restart(settings=settings, cache=cache)
+
+    def _reset_and_restart(self, *, settings: bool, cache: bool) -> None:
+        """Close, forget what was chosen, and start a fresh Media Tagger.
+
+        Closing first stops the background work that writes to the cache and lets the folder
+        lock go.
+        """
+        self.close()
+        try:
+            if settings:
+                self._settings.discard()
+                reset.settings().remove()
+            if cache:
+                reset.cache().remove()
+        except OSError as error:
+            log.warning("the reset left files behind: %s", error)
+        command = desktop.launch_command()
+        started, _ = QProcess.startDetached(command[0], command[1:])
+        if not started:
+            log.warning("couldn't start %s after the reset", shlex.join(command))
+
     def _about(self) -> None:
         QMessageBox.about(
             self,
@@ -1315,4 +1364,6 @@ class MainWindow(QMainWindow):
         self._opener.shutdown()
         self._images.shutdown()
         self._thumbnails.shutdown()
+        if self._updates is not None:
+            self._updates.shutdown()
         super().closeEvent(event)

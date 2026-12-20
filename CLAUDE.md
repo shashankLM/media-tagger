@@ -45,6 +45,10 @@ modules that must never import Qt; a new Qt-free module goes on that list.
   canvas runs it once per frame size, and a size it fails on shows whole.
 - **Themes.** `ThemeManager.set_appearance` debounces; pass `immediate=True` when the
   change must show now.
+- **Settings and reset.** Every settings write goes through `Settings._set`/`_remove`.
+  Help > Reset calls `discard()`, which drops unwritten values and turns writes off, then
+  removes the parts in `core/reset.py`. Tags and the cache's lock folder are never among
+  them.
 
 ## Tests
 
@@ -54,6 +58,9 @@ modules that must never import Qt; a new Qt-free module goes on that list.
   the app style sheet; without that, Qt's style-sheet cache can touch freed widgets and
   crash a later test.
 - `isolated_home` (autouse) points HOME and the XDG folders at a temp dir.
+- The install script's tests run it without a terminal, so its questions take their
+  defaults. A real install downloads Qt: try it by hand in a throwaway home, with
+  `env -i HOME=<dir> PATH=/usr/bin:/bin MEDIA_TAGGER_REPO=<bare clone> sh scripts/install.sh`.
 
 ## Packaging
 
@@ -61,6 +68,15 @@ modules that must never import Qt; a new Qt-free module goes on that list.
   `scripts/install-desktop.sh` write the menu entry for the installation that runs
   (`desktop.launch_command`). The bin/ launcher passes its path in `MEDIA_TAGGER_EXEC`,
   main.py its whole command line.
+- `scripts/install.sh` is the user install, without sudo: a clone of main at
+  `update.install_clone()` (the script repeats that path), a venv beside it,
+  `~/.local/bin/media-tagger` and the menu entry. `update.install` installs a commit from
+  `git archive`, never the working tree: pip skips a git install of the same version, and
+  builds a folder in place. It writes `<venv>/media-tagger-install.json`, which
+  `update.detect()` reads to tell how the app was installed.
+- `update.py` (Qt-free) is behind Help > Update and `--update`. A checkout only
+  fast-forwards and refuses to touch local work; the user install moves its own clone by
+  force; the package and pip copies get the steps to follow by hand.
 - `packaging/media-tagger.spec` keeps system libraries out of the PyInstaller bundle;
   `packaging/deb_depends.py` turns what the bundle loads into `Depends` with
   dpkg-shlibdeps. Bundling a system library (glibc's libmvec, OpenSSL) pins the package

@@ -122,3 +122,18 @@ def test_damaged_crop_rules_are_skipped(tmp_path: Path) -> None:
     raw.sync()
     assert settings.crop_rule(tmp_path) is None
     assert settings.recent_crop_rules() == [CropRule("right = W // 2")]
+
+
+def test_discarded_settings_are_gone_and_stay_gone(tmp_path: Path) -> None:
+    path = tmp_path / "settings.ini"
+    settings = Settings(path)
+    settings.add_recent_folder(tmp_path / "photos")
+    settings.sync()
+    settings.set_window_flag("unsaved", True)
+    settings.discard()
+    settings.add_recent_folder(tmp_path / "videos")
+    settings.set_shortcut_overrides({})
+    settings.sync()
+    again = Settings(path)
+    assert again.recent_folders() == []
+    assert again.window_flag("unsaved", False) is False

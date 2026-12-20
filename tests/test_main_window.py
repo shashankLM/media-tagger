@@ -8,13 +8,15 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QEvent, Qt
+from PySide6.QtCore import QByteArray, QEvent, QProcess, Qt
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QApplication, QDialog, QLabel, QMenu, QSplitter, QToolButton
 from pytestqt.qtbot import QtBot
 
-from media_tagger import desktop
+from media_tagger import desktop, update
+from media_tagger.core import paths
 from media_tagger.core.crop import CropRule
+from media_tagger.core.defaults import DEFAULT_TAGSET_FILE
 from media_tagger.core.taglog import Annotation, TagLog
 from media_tagger.core.tagset import TagSet
 from media_tagger.core.workspace import DATA_DIR_NAME, LOG_FILE, TAGSET_FILE
@@ -26,10 +28,13 @@ from media_tagger.ui.export_dialog import ExportDialog
 from media_tagger.ui.folder_lock import FolderLock
 from media_tagger.ui.guide import TaggingGuide
 from media_tagger.ui.library import QuickFilter
-from media_tagger.ui.main_window import MainWindow, human_size
+from media_tagger.ui.main_window import MainWindow
 from media_tagger.ui.preferences import PreferencesDialog
+from media_tagger.ui.reset_dialog import ResetDialog
 from media_tagger.ui.settings import Behavior, Settings
 from media_tagger.ui.tagset_editor import TagSetEditor
+from media_tagger.ui.text import human_size
+from media_tagger.ui.update_dialog import UpdateDialog
 
 pytestmark = pytest.mark.gui
 
@@ -661,6 +666,7 @@ def test_the_guide_explains_reviewed_with_the_keys_bound_now(window: MainWindow)
         ("preferences", PreferencesDialog),
         ("export", ExportDialog),
         ("edit_crop", CropRuleDialog),
+        ("reset", ResetDialog),
     ],
 )
 def test_a_closed_dialog_is_freed(
@@ -692,3 +698,116 @@ def test_t_steps_to_the_next_theme_and_says_which(
     assert Settings().appearance().family == following
     qtbot.keyClick(window.library.view, Qt.Key.Key_T, Qt.KeyboardModifier.ShiftModifier)
     assert theme.appearance.family == keys[start]
+
+
+@pytest.fixture
+def started(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """Commands the window starts on its own, recorded instead of run."""
+    commands: list[list[str]] = []
+
+    def start(program: str, arguments: list[str]) -> tuple[bool, int]:
+        commands.append([program, *arguments])
+        return True, 4242
+
+    monkeypatch.setattr(QProcess, "startDetached", start)
+    monkeypatch.setenv("MEDIA_TAGGER_EXEC", "/checkout/bin/media-tagger")
+    return commands
+
+
+@pytest.fixture
+def new_commit(monkeypatch: pytest.MonkeyPatch) -> update.Status:
+    """An updater that finds one new commit and installs it without fail."""
+    installation = update.Installation(update.Method.CHECKOUT, Path("/checkout"))
+    status = update.Status(
+        installation, "https://example.com/m.git", "a" * 40, "b" * 40, (update.Commit("b", "Fix"),)
+    )
+    monkeypatch.setattr(update, "detect", lambda: installation)
+    monkeypatch.setattr(update, "check", lambda _installation: status)
+    monkeypatch.setattr(update, "apply", lambda _status: status.latest)
+    return status
+
+
+def test_help_update_restarts_into_the_new_version_in_the_same_folder(
+    qtbot: QtBot,
+    window: MainWindow,
+    photos: Path,
+    started: list[list[str]],
+    new_commit: update.Status,
+) -> None:
+    _open(qtbot, window, photos)
+    window.commands["update"].trigger()
+    dialog = window.findChild(UpdateDialog)
+    assert dialog is not None and dialog.isVisible()
+    qtbot.waitUntil(dialog.update_button.isVisible)
+    window.commands["update"].trigger()
+    assert window.findChildren(UpdateDialog) == [dialog]
+    qtbot.waitUntil(dialog.update_button.isVisible)
+    qtbot.mouseClick(dialog.update_button, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(dialog.restart_button.isVisible)
+    qtbot.mouseClick(dialog.restart_button, Qt.MouseButton.LeftButton)
+    assert started == [["/checkout/bin/media-tagger", str(photos)]]
+    assert not window.isVisible()
+
+
+def test_a_restart_that_cant_start_keeps_the_window(
+    window: MainWindow, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(QProcess, "startDetached", lambda program, arguments: (False, 0))
+    monkeypatch.setenv("MEDIA_TAGGER_EXEC", "/checkout/bin/media-tagger")
+    window._restart()
+    assert window.isVisible()
+    assert window.statusBar().currentMessage() == (
+        "Couldn't start /checkout/bin/media-tagger: start Media Tagger again"
+    )
+
+
+def _cached_thumb() -> Path:
+    thumb = paths.cache_dir() / "thumbs" / "ab" / "abcd.thumb"
+    thumb.parent.mkdir(parents=True, exist_ok=True)
+    thumb.write_bytes(b"x" * 128)
+    return thumb
+
+
+def test_help_reset_forgets_settings_and_cache_and_starts_afresh(
+    qtbot: QtBot,
+    window: MainWindow,
+    theme: ThemeManager,
+    photos: Path,
+    started: list[list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _open(qtbot, window, photos)
+    qtbot.keyClick(window.library.view, Qt.Key.Key_1)
+    thumb = _cached_thumb()
+    media_and_tags = sorted(photos.rglob("*"))
+    assert (paths.config_dir() / DEFAULT_TAGSET_FILE).is_file()
+    window._settings.set_window_state("splitter", QByteArray(b"not written yet"))
+    monkeypatch.setattr(ResetDialog, "exec", lambda _dialog: 1)
+    window.commands["reset"].trigger()
+    assert not window.isVisible()
+    assert started == [["/checkout/bin/media-tagger"]]
+    assert not thumb.exists()
+    assert sorted(photos.rglob("*")) == media_and_tags
+    theme.cycle_family(1)
+    window._settings.sync()
+    assert not paths.config_dir().exists()
+
+
+def test_a_reset_of_the_cache_alone_keeps_the_settings(
+    qtbot: QtBot,
+    window: MainWindow,
+    started: list[list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    thumb = _cached_thumb()
+
+    def keep_settings(dialog: ResetDialog) -> int:
+        dialog.settings_box.setChecked(False)
+        return 1
+
+    monkeypatch.setattr(ResetDialog, "exec", keep_settings)
+    window.commands["reset"].trigger()
+    assert started == [["/checkout/bin/media-tagger"]]
+    assert not thumb.exists()
+    assert (paths.config_dir() / DEFAULT_TAGSET_FILE).is_file()
+    assert Settings().window_state("geometry") is not None

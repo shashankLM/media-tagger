@@ -42,6 +42,7 @@ class Settings:
         self.path = path or paths.config_dir() / "settings.ini"
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._store = QSettings(str(self.path), QSettings.Format.IniFormat)
+        self._discarded = False
 
     def appearance(self) -> Appearance:
         return self._read_dataclass("appearance", Appearance()).normalized()
@@ -62,10 +63,10 @@ class Settings:
     def add_recent_folder(self, folder: Path) -> None:
         entry = str(folder)
         recent = [entry, *(item for item in self.recent_folders() if item != entry)]
-        self._store.setValue("recent/folders", json.dumps(recent[:MAX_RECENT]))
+        self._set("recent/folders", json.dumps(recent[:MAX_RECENT]))
 
     def clear_recent_folders(self) -> None:
-        self._store.remove("recent/folders")
+        self._remove("recent/folders")
 
     def crop_rule(self, folder: Path) -> CropRule | None:
         return _crop_rule(self._json("crop/folders", {}).get(str(folder)))
@@ -77,9 +78,9 @@ class Settings:
         else:
             folders[str(folder)] = _crop_json(rule)
         if folders:
-            self._store.setValue("crop/folders", json.dumps(folders, sort_keys=True))
+            self._set("crop/folders", json.dumps(folders, sort_keys=True))
         else:
-            self._store.remove("crop/folders")
+            self._remove("crop/folders")
 
     def recent_crop_rules(self) -> list[CropRule]:
         rules = (_crop_rule(item) for item in self._json("crop/recent", []))
@@ -88,9 +89,7 @@ class Settings:
     def add_recent_crop_rule(self, rule: CropRule) -> None:
         """Put ``rule`` first, replacing an older entry with the same text."""
         recent = [rule, *(old for old in self.recent_crop_rules() if old.text != rule.text)]
-        self._store.setValue(
-            "crop/recent", json.dumps([_crop_json(r) for r in recent[:MAX_RECENT]])
-        )
+        self._set("crop/recent", json.dumps([_crop_json(r) for r in recent[:MAX_RECENT]]))
 
     def shortcut_overrides(self) -> dict[str, list[str]]:
         value = self._json("shortcuts/overrides", {})
@@ -102,25 +101,42 @@ class Settings:
 
     def set_shortcut_overrides(self, overrides: dict[str, list[str]]) -> None:
         if overrides:
-            self._store.setValue("shortcuts/overrides", json.dumps(overrides, sort_keys=True))
+            self._set("shortcuts/overrides", json.dumps(overrides, sort_keys=True))
         else:
-            self._store.remove("shortcuts/overrides")
+            self._remove("shortcuts/overrides")
 
     def window_state(self, name: str) -> QByteArray | None:
         value = self._store.value(f"window/{name}")
         return value if isinstance(value, QByteArray) and not value.isEmpty() else None
 
     def set_window_state(self, name: str, state: QByteArray) -> None:
-        self._store.setValue(f"window/{name}", state)
+        self._set(f"window/{name}", state)
 
     def window_flag(self, name: str, default: bool) -> bool:
         return _boolean(self._store.value(f"window/{name}"), default)
 
     def set_window_flag(self, name: str, value: bool) -> None:
-        self._store.setValue(f"window/{name}", value)
+        self._set(f"window/{name}", value)
 
     def sync(self) -> None:
         self._store.sync()
+
+    def discard(self) -> None:
+        """Forget every setting, those not yet written too, and write none from now on.
+
+        A reset calls this before it removes the file, so that nothing writes it back.
+        """
+        self._store.clear()
+        self._store.sync()
+        self._discarded = True
+
+    def _set(self, key: str, value: object) -> None:
+        if not self._discarded:
+            self._store.setValue(key, value)
+
+    def _remove(self, key: str) -> None:
+        if not self._discarded:
+            self._store.remove(key)
 
     def _read_dataclass(self, group: str, default: Any) -> Any:
         values = {
@@ -132,9 +148,7 @@ class Settings:
     def _write_dataclass(self, group: str, value: Any) -> None:
         for field in fields(value):
             item = getattr(value, field.name)
-            self._store.setValue(
-                f"{group}/{field.name}", item.value if isinstance(item, Enum) else item
-            )
+            self._set(f"{group}/{field.name}", item.value if isinstance(item, Enum) else item)
 
     def _read(self, key: str, default: Any) -> Any:
         raw = self._store.value(key)
