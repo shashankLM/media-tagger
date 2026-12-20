@@ -1,29 +1,52 @@
 """scripts/install.sh, as far as it runs offline: where it installs, its questions, --uninstall.
 
-Installing downloads Qt, so that part is run by hand in a throwaway home instead. The script
-runs in a session of its own, without a terminal, so its questions take their defaults.
+Installing downloads Qt, so a real install is run by hand in a throwaway home instead. The
+install without git runs here against a stand-in for GitHub, into a venv whose pip only takes
+notes. The script runs in a session of its own, without a terminal, so its questions take
+their defaults.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import shlex
 import shutil
 import subprocess
+import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from fake_github import FakeGitHub
 
 from media_tagger import update
 from media_tagger.desktop import installed_files
+from media_tagger.update import Installation, Method
 
-SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "install.sh"
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "scripts" / "install.sh"
+
+_PIP_STAND_IN = """\
+import json, sys
+from pathlib import Path
+
+if sys.argv[1:] != ["--version"]:
+    notes = Path(sys.prefix) / "pip-installs.json"
+    installs = json.loads(notes.read_text()) if notes.exists() else []
+    installs.append((Path(sys.argv[-1]) / "pyproject.toml").read_text())
+    notes.write_text(json.dumps(installs))
+    program = Path(sys.prefix) / "bin" / "media-tagger"
+    program.write_text("#!/bin/sh\\n")
+    program.chmod(0o755)
+print("pip, standing in")
+"""
 
 
-def _run(*args: str) -> subprocess.CompletedProcess[str]:
+def _run(*args: str, **env: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["sh", str(SCRIPT), *args],
-        env=dict(os.environ),
+        env={**os.environ, **env},
         capture_output=True,
         text=True,
         check=False,
@@ -117,3 +140,100 @@ def test_uninstall_with_nothing_installed_says_so() -> None:
     assert result.stdout == (
         f"Media Tagger isn't installed in {update.install_clone().parent}: nothing to remove.\n"
     )
+
+
+def _path_without(folder: Path, *missing: str) -> str:
+    """A PATH with this system's commands, but not those named ``missing``."""
+    folder.mkdir()
+    for directory in ("/usr/local/bin", "/usr/bin", "/bin"):
+        if not Path(directory).is_dir():
+            continue
+        for command in Path(directory).iterdir():
+            link = folder / command.name
+            if command.name not in missing and not link.is_symlink():
+                link.symlink_to(command)
+    return str(folder)
+
+
+def _app_files(version: str) -> dict[str, str | bytes]:
+    """The files of a commit of Media Tagger: this checkout's package and install script."""
+    package = ROOT / "src" / "media_tagger"
+    files: dict[str, str | bytes] = {
+        f"src/media_tagger/{path.relative_to(package).as_posix()}": path.read_bytes()
+        for path in package.rglob("*")
+        if path.is_file() and "__pycache__" not in path.parts
+    }
+    return {**files, "scripts/install.sh": SCRIPT.read_bytes(), "pyproject.toml": f"# {version}\n"}
+
+
+@pytest.fixture
+def github() -> Iterator[FakeGitHub]:
+    server = FakeGitHub()
+    yield server
+    server.close()
+
+
+def _venv_with_pip_stand_in() -> Path:
+    """The install's venv, made already, with a pip that notes what it was to install."""
+    venv = update.install_clone().parent / "venv"
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
+    python = venv / "bin" / "python"
+    purelib = subprocess.run(
+        [str(python), "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    pip = Path(purelib) / "pip"
+    pip.mkdir(parents=True)
+    (pip / "__init__.py").write_text("", encoding="utf-8")
+    (pip / "__main__.py").write_text(_PIP_STAND_IN, encoding="utf-8")
+    return venv
+
+
+@pytest.mark.parametrize("downloader", ["curl", "wget"])
+def test_without_git_it_installs_and_updates_from_githubs_archive(
+    downloader: str, github: FakeGitHub, tmp_path: Path
+) -> None:
+    if shutil.which(downloader) is None:
+        pytest.skip(f"{downloader} isn't installed")
+    others = {"curl", "wget"} - {downloader}
+    path = _path_without(tmp_path / "bin", "git", *others)
+    venv = _venv_with_pip_stand_in()
+    first = github.publish("first", _app_files("first"))
+    result = _run(PATH=path, MEDIA_TAGGER_REPO=github.repo)
+    assert result.returncode == 0, result.stderr
+    assert "git isn't installed, so it comes as GitHub's archive of main." in result.stdout
+    assert f"Getting main from {github.web}/archive/refs/heads/main.zip" in result.stdout
+    assert f"Media Tagger {first[:7]} is installed." in result.stdout
+    assert update.read_record(venv) == Installation(
+        Method.USER_ARCHIVE, installed=first, repo=github.repo
+    )
+    assert os.access(update.install_clone() / "scripts" / "install.sh", os.X_OK)
+
+    second = github.publish("second", _app_files("second"))
+    result = _run(PATH=path)
+    assert result.returncode == 0, result.stderr
+    assert f"Media Tagger {second[:7]} is installed." in result.stdout
+    assert update.read_record(venv) == Installation(
+        Method.USER_ARCHIVE, installed=second, repo=github.repo
+    )
+    assert json.loads((venv / "pip-installs.json").read_text()) == ["# first\n", "# second\n"]
+    assert (update.install_clone() / "pyproject.toml").read_text() == "# second\n"
+
+
+def test_without_git_curl_or_wget_it_says_what_it_needs(tmp_path: Path) -> None:
+    result = _run(PATH=_path_without(tmp_path / "bin", "git", "curl", "wget"))
+    assert result.returncode == 1
+    assert "comes down with git, curl or wget, and none of them is installed" in result.stderr
+    assert not update.install_clone().parent.exists()
+
+
+def test_without_git_it_wants_the_repository_on_the_web(tmp_path: Path) -> None:
+    result = _run(
+        PATH=_path_without(tmp_path / "bin", "git"),
+        MEDIA_TAGGER_REPO="git@github.com:someone/media-tagger.git",
+    )
+    assert result.returncode == 1
+    assert "git@github.com:someone/media-tagger.git isn't a web address" in result.stderr
+    assert not update.install_clone().parent.exists()

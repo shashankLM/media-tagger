@@ -65,6 +65,8 @@ modules that must never import Qt; a new Qt-free module goes on that list.
 - The install script's tests run it without a terminal, so its questions take their
   defaults. A real install downloads Qt: try it by hand in a throwaway home, with
   `env -i HOME=<dir> PATH=/usr/bin:/bin MEDIA_TAGGER_REPO=<bare clone> sh scripts/install.sh`.
+- `tests/fake_github.py` stands in for GitHub on localhost (API under `/api/v3`, archives
+  that redirect like codeload), for the install and updates without git.
 
 ## Packaging
 
@@ -78,6 +80,11 @@ modules that must never import Qt; a new Qt-free module goes on that list.
   `git archive`, never the working tree: pip skips a git install of the same version, and
   builds a folder in place. It writes `<venv>/media-tagger-install.json`, which
   `update.detect()` reads to tell how the app was installed.
+- Without git, the script downloads GitHub's archive of main with curl or wget, and
+  `update.install_archive` installs it: git names the commit in a zip's comment. The record
+  then holds `repo` in place of `clone`, and updates ask GitHub's API, which allows 60
+  unauthenticated requests an hour: a check asks for the newest sha, and compares only when
+  it moved. Requests send only `media-tagger/<version>` as the User-Agent.
 - `update.py` (Qt-free) is behind Help > Update and `--update`. A checkout only
   fast-forwards and refuses to touch local work; the user install moves its own clone by
   force; the package and pip copies get the steps to follow by hand.
