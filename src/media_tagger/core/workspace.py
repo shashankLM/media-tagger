@@ -65,8 +65,13 @@ def create_data_dir(root: Path) -> Path:
     return local
 
 
+def fallback_root() -> Path:
+    """Where tags go for folders that can't be written to, in a folder each."""
+    return paths.data_dir() / "workspaces"
+
+
 def _fallback_dir(root: Path) -> Path:
-    return paths.data_dir() / "workspaces" / paths.folder_key(root)
+    return fallback_root() / paths.folder_key(root)
 
 
 class ReadOnlyError(RuntimeError):
