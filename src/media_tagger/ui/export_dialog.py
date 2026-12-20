@@ -40,9 +40,10 @@ class ExportFormat(Enum):
 
 
 def default_target(workspace: Workspace, export_format: ExportFormat) -> Path:
-    """Files go beside the media; link folders go next to the media folder, never inside."""
+    """Named after the folder opened. Files go in the folder their paths start from; link
+    folders go next to it, never inside."""
     root = workspace.root
-    stem = root.name or "media"
+    stem = workspace.folder.name or "media"
     parent = root.parent if export_format is ExportFormat.FOLDERS else root
     return parent / f"{stem}{export_format.suffix}"
 

@@ -82,6 +82,22 @@ def test_opening_one_file_shows_its_folder_at_that_file(
     assert window.current is not None and window.current.rel == "p3.png"
 
 
+def test_one_file_through_a_linked_folder_or_a_relative_path_is_the_one_shown(
+    qtbot: QtBot,
+    window: MainWindow,
+    photos: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    link = tmp_path / "link"
+    link.symlink_to(photos, target_is_directory=True)
+    _open(qtbot, window, link / "p3.png")
+    assert window.current is not None and window.current.rel == "p3.png"
+    monkeypatch.chdir(photos)
+    _open(qtbot, window, Path("p4.png"))
+    assert window.current is not None and window.current.rel == "p4.png"
+
+
 def test_a_folder_without_media_says_so(qtbot: QtBot, window: MainWindow, tmp_path: Path) -> None:
     (tmp_path / "notes.txt").write_text("not media")
     _open(qtbot, window, tmp_path)
@@ -360,6 +376,106 @@ def test_tags_survive_reopening_the_folder(qtbot: QtBot, window: MainWindow, pho
     assert window.workspace is not None
     assert window.workspace.annotation("p0.png") == Annotation(frozenset({"night"}), True)
     assert window.workspace.counts() == (1, 1)
+
+
+@pytest.fixture
+def sub(photos: Path) -> Path:
+    """A folder inside ``photos`` with two pictures, q0.png and q1.png."""
+    inner = photos / "sub"
+    inner.mkdir()
+    for index in range(2):
+        shutil.copy(photos / f"p{index}.png", inner / f"q{index}.png")
+    return inner
+
+
+def test_a_folder_inside_a_tagged_folder_shows_and_adds_to_its_tags(
+    qtbot: QtBot, window: MainWindow, photos: Path, sub: Path
+) -> None:
+    _open(qtbot, window, photos)
+    window.library.set_current("sub/q0.png")
+    window.commands["tag_1"].trigger()
+    _open(qtbot, window, sub)
+    assert window.workspace is not None
+    assert [item.rel for item in window.workspace.items] == ["sub/q0.png", "sub/q1.png"]
+    assert _tags(window, "sub/q0.png") == {"rain"}
+    assert window.windowTitle().startswith("sub")
+    assert Settings().recent_folders()[0] == str(sub.resolve())
+    assert "Using the tags of photos" in _badges(window)
+    window.commands["next"].trigger()
+    window.commands["tag_2"].trigger()
+    assert not (sub / DATA_DIR_NAME).exists()
+    assert '"sub/q1.png"' in (photos / DATA_DIR_NAME / LOG_FILE).read_text(encoding="utf-8")
+    _open(qtbot, window, sub / "q1.png")
+    assert window.current is not None and window.current.rel == "sub/q1.png"
+
+
+def test_windows_on_a_tagged_folder_and_a_folder_inside_it_edit_one_at_a_time(
+    qtbot: QtBot, window: MainWindow, theme: ThemeManager, photos: Path, sub: Path
+) -> None:
+    _open(qtbot, window, photos)
+    window.commands["tag_1"].trigger()
+    second = _window(qtbot, theme)
+    _open(qtbot, second, sub)
+    assert second.workspace is not None and second.workspace.read_only
+    note = second.statusBar().currentMessage()
+    assert f"Another Media Tagger window is editing the tags kept in {photos.resolve()}" in note
+    assert "press F5" in note
+    _open(qtbot, window, sub)
+    third = _window(qtbot, theme)
+    _open(qtbot, third, photos)
+    assert third.workspace is not None and third.workspace.read_only
+
+
+def _rels(window: MainWindow) -> list[str]:
+    assert window.workspace is not None
+    return [item.rel for item in window.workspace.items]
+
+
+def test_include_subfolders_applies_to_the_open_folder_at_once_and_is_remembered(
+    qtbot: QtBot, window: MainWindow, photos: Path, sub: Path
+) -> None:
+    _open(qtbot, window, photos)
+    assert window.commands["subfolders"].isChecked()
+    assert _rels(window)[-2:] == ["sub/q0.png", "sub/q1.png"]
+    window.library.set_current("p2.png")
+    with qtbot.waitSignal(window.open_finished, timeout=10_000):
+        window.commands["subfolders"].trigger()
+    assert _rels(window) == [f"p{i}.png" for i in range(6)]
+    assert window.current is not None and window.current.rel == "p2.png"
+    assert not Settings().behavior().scan_subfolders
+    with qtbot.waitSignal(window.open_finished, timeout=10_000):
+        window.commands["reload"].trigger()
+    assert len(_rels(window)) == 6
+    with qtbot.waitSignal(window.open_finished, timeout=10_000):
+        window.commands["subfolders"].trigger()
+    assert len(_rels(window)) == 8
+
+
+def test_preferences_leave_subfolders_out_of_the_open_folder_at_once(
+    qtbot: QtBot, window: MainWindow, photos: Path, sub: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _open(qtbot, window, photos)
+    monkeypatch.setattr(PreferencesDialog, "exec", lambda _dialog: 1)
+    monkeypatch.setattr(
+        PreferencesDialog, "behavior", lambda _dialog: Behavior(scan_subfolders=False)
+    )
+    with qtbot.waitSignal(window.open_finished, timeout=10_000):
+        window.commands["preferences"].trigger()
+    assert not window.commands["subfolders"].isChecked()
+    assert len(_rels(window)) == 6
+
+
+def test_one_file_opens_its_folder_without_subfolders_until_they_are_asked_for(
+    qtbot: QtBot, window: MainWindow, photos: Path, sub: Path
+) -> None:
+    _open(qtbot, window, photos / "p3.png")
+    assert len(_rels(window)) == 6
+    with qtbot.assertNotEmitted(window.open_finished, wait=200):
+        window.commands["subfolders"].setChecked(False)
+    with qtbot.waitSignal(window.open_finished, timeout=10_000):
+        window.commands["subfolders"].setChecked(True)
+    assert len(_rels(window)) == 8
+    assert window.current is not None and window.current.rel == "p3.png"
 
 
 def test_hidden_panels_stay_hidden_next_time(

@@ -27,7 +27,12 @@ modules that must never import Qt; a new Qt-free module goes on that list.
   `tags.jsonl` is append-only and folded last-line-wins; undo appends, never rewrites.
   Every whole-file write goes through `core/atomic.write_text_atomic`. A read-only media
   folder falls back to `paths.data_dir() / "workspaces"`.
-- **One editing window per folder.** The open worker takes the folder's lock
+- **Tag root.** A folder inside one with tag data uses that data: `workspace.tag_root`
+  finds the nearest at or above it. `Workspace.root` is that folder, which every key is
+  relative to; `Workspace.folder` is the one opened, which the title, recent folders, crop
+  rules and export names follow. Pick files by path (`Workspace.item_at`), not by a key
+  made from the folder opened.
+- **One editing window per folder.** The open worker takes the tag root's lock
   (`ui/folder_lock.py`, in the runtime folder) before it reads the log. Without the lock
   the workspace is `read_only` and raises `ReadOnlyError` on any write. The window's
   `_view_only` is the user's toggle or that; a new edit path must check it.

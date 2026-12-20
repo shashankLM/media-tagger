@@ -52,6 +52,7 @@ MENUS: tuple[tuple[str, tuple[Entry, ...]], ...] = (
             Submenu("recent", "Open recent"),
             SEPARATOR,
             Spec("reload", "Reload folder", ("F5",)),
+            Spec("subfolders", "Include subfolders", checkable=True),
             SEPARATOR,
             Spec("export", "Export tags…", ("Ctrl+E",)),
             SEPARATOR,

@@ -148,8 +148,10 @@ to make the menu start a different installation.
 Help > User guide (F1) explains all of this in the app, with the keys you have set.
 
 - **Open** folders or files: `media-tagger PATH...`, File > Open folder (Ctrl+O), or drop
-  them on the window. A folder brings its subfolders along unless Preferences say not to;
-  hidden files and folders are skipped. A single file opens its folder at that file.
+  them on the window. A folder brings its subfolders along; File > Include subfolders
+  turns that off or on, for the open folder at once. Hidden files and folders are skipped.
+  A single file opens its folder at that file, without subfolders. A folder inside a
+  folder you've tagged uses that folder's tags, so they show there too.
 - **Tag.** Ctrl+T edits the tag set and Ctrl+N adds a tag. The first twenty tags get the
   keys 1-9 and 0, then Alt+1 to Alt+0. A key turns its tag on or off for the current file,
   or for every selected file. A new folder starts with the tag set you edited last.
@@ -165,8 +167,8 @@ Help > User guide (F1) explains all of this in the app, with the keys you have s
   keeps its own.
 - **Two windows.** Only one window at a time can edit a folder. Another window opened on
   the same folder is view-only and says so; close the first, then press F5 in the second
-  to edit there. This works within one computer: two computers tagging the same network
-  folder aren't kept apart.
+  to edit there. A folder inside a tagged folder counts as that folder. This works within
+  one computer: two computers tagging the same network folder aren't kept apart.
 - **Filter** the list with Ctrl+F. Every term has to hold:
 
   | Term          | Keeps files that                                          |
@@ -259,6 +261,9 @@ Ctrl+Shift+D switches between those.
 | The tag set new folders get  | `~/.config/media-tagger/default-tagset.json`           |
 | Thumbnails and theme images  | `~/.cache/media-tagger/` (safe to delete)              |
 | The user install             | `~/.local/share/media-tagger/source` and `venv`        |
+
+A folder inside a tagged folder has no `.media-tagger` of its own: it uses the tagged
+folder's, and the status bar says so.
 
 Help > Reset Media Tagger… removes the settings, the default tag set and the cache, then
 starts again as if just installed. It never removes tags.
