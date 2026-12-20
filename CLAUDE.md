@@ -6,10 +6,11 @@ PySide6 desktop app that tags images and videos per file. Its own git repo insid
 ## Commands
 
 ```bash
-PY=$(scripts/env-python.sh)     # the py311 conda env's Python; pass a name for another
+PY=$(scripts/env-python.sh)     # the py311 conda env's Python, else python3; or name an env
 make test                       # pytest, offscreen (tests/conftest.py sets QT_QPA_PLATFORM)
-make lint                       # ruff check + format --check on src, tests, packaging
+make lint                       # ruff check + format --check on src, tests, packaging, main.py
 make bin && bin/media-tagger    # run this checkout
+python main.py                  # the same, with any Python that has PySide6
 make deb                        # dist/*.deb; slow, run it in the background
 ```
 
@@ -52,8 +53,10 @@ modules that must never import Qt; a new Qt-free module goes on that list.
 
 ## Packaging
 
-- `media-tagger --install-desktop` writes the menu entry for the installation that ran it
-  (`desktop.launch_command`); the bin/ launcher passes itself in `MEDIA_TAGGER_EXEC`.
+- `media-tagger --install-desktop`, Help > Add Media Tagger to the app menu and
+  `scripts/install-desktop.sh` write the menu entry for the installation that runs
+  (`desktop.launch_command`). The bin/ launcher passes its path in `MEDIA_TAGGER_EXEC`,
+  main.py its whole command line.
 - `packaging/media-tagger.spec` keeps system libraries out of the PyInstaller bundle;
   `packaging/deb_depends.py` turns what the bundle loads into `Depends` with
   dpkg-shlibdeps. Bundling a system library (glibc's libmvec, OpenSSL) pins the package
