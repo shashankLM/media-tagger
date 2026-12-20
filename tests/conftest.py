@@ -10,6 +10,7 @@ directories on every call instead of once at import. ``test_isolation.py`` check
 from __future__ import annotations
 
 import os
+import sys
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -19,6 +20,7 @@ from PySide6.QtCore import QCoreApplication, QEvent
 from PySide6.QtGui import QColor, QFont, QImage, QPalette
 from PySide6.QtWidgets import QApplication
 
+from media_tagger import update
 from media_tagger.core.defaults import save_default_tagset
 from media_tagger.core.tagset import TagSet
 from media_tagger.media import ffmpeg
@@ -102,3 +104,25 @@ def weather() -> TagSet:
         tagset.add(name)
     save_default_tagset(tagset)
     return tagset
+
+
+@pytest.fixture
+def venv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """This Python, made to look as if it ran in a venv in a temp folder."""
+    prefix = tmp_path / "venv"
+    prefix.mkdir()
+    monkeypatch.setattr(sys, "prefix", str(prefix))
+    return prefix
+
+
+@pytest.fixture
+def pip(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, str]]:
+    """Stands in for pip, keeping the files of every folder it was given to install."""
+    installs: list[dict[str, str]] = []
+
+    def install(source: Path, *, quiet: bool) -> None:
+        files = (path for path in source.rglob("*") if path.is_file())
+        installs.append({path.relative_to(source).as_posix(): path.read_text() for path in files})
+
+    monkeypatch.setattr(update, "_pip_install", install)
+    return installs
