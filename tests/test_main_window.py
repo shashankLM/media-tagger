@@ -588,7 +588,7 @@ def test_an_empty_folder_says_it_has_no_media_rather_than_no_folder_open(
     empty = tmp_path / "empty"
     empty.mkdir()
     _open(qtbot, window, empty)
-    assert "No pictures or videos here" in _library_texts(window)
+    assert "No images or videos here" in _library_texts(window)
     assert "No folder open" not in _library_texts(window)
 
 

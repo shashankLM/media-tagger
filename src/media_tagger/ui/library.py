@@ -565,7 +565,7 @@ class LibraryPanel(QWidget):
         if self.model.workspace is None:
             self._empty.setText("No folder open")
         elif total == 0:
-            self._empty.setText("No pictures or videos here")
+            self._empty.setText("No images or videos here")
         else:
             self._empty.setText("Nothing matches the filter")
 
