@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import pytest
-from PySide6.QtCore import QPointF, Qt
+from PySide6.QtCore import QPointF, QRect, Qt
 from PySide6.QtGui import QColor, QImage, QPainter
 from pytestqt.qtbot import QtBot
 
+from media_tagger.core.crop import CropRule
 from media_tagger.theme.manager import ThemeManager
 from media_tagger.ui.canvas import MediaCanvas
 
@@ -98,3 +99,48 @@ def test_a_message_replaces_the_picture(canvas: MediaCanvas) -> None:
     assert canvas.image is None
     assert canvas.message == "No images or videos here"
     assert canvas.zoom_label() == ""
+
+
+def test_a_crop_rule_shows_and_fits_only_its_part_of_the_picture(
+    canvas: MediaCanvas, qtbot: QtBot
+) -> None:
+    canvas.show_image(_halves(400, 200), new_media=True)
+    assert _color_at(canvas, 300, 200) == BLUE
+    with qtbot.waitSignal(canvas.crop_changed):
+        canvas.set_crop_rule(CropRule("right = W // 2"))
+    assert canvas.crop == QRect(0, 0, 200, 200)
+    assert canvas.zoom_label() == "Fit 200%"
+    assert _color_at(canvas, 300, 200) == RED
+    canvas.set_crop_rule(None)
+    assert canvas.crop is None
+    assert canvas.zoom_label() == "Fit 100%"
+
+
+def test_a_rule_that_keeps_the_whole_frame_crops_nothing(canvas: MediaCanvas) -> None:
+    canvas.show_image(_halves(400, 200), new_media=True)
+    canvas.set_crop_rule(CropRule("if W == H:\n    right = W // 2"))
+    assert canvas.crop is None and canvas.crop_error == ""
+
+
+def test_a_failing_rule_shows_the_whole_frame_and_says_why(
+    canvas: MediaCanvas, qtbot: QtBot
+) -> None:
+    canvas.show_image(_halves(400, 200), new_media=True)
+    with qtbot.waitSignal(canvas.crop_changed):
+        canvas.set_crop_rule(CropRule("right = W // (H - H)"))
+    assert canvas.crop is None
+    assert canvas.crop_error == "Line 1: division by zero"
+    assert _color_at(canvas, 300, 200) == BLUE
+
+
+def test_the_rule_runs_again_only_for_a_new_frame_size(canvas: MediaCanvas, qtbot: QtBot) -> None:
+    canvas.set_crop_rule(CropRule("right = W // 2"))
+    with qtbot.waitSignal(canvas.crop_changed):
+        canvas.show_image(_halves(400, 200), new_media=True)
+    with qtbot.assertNotEmitted(canvas.crop_changed):
+        canvas.show_image(_halves(400, 200), new_media=False)
+        canvas.show_loading()
+        canvas.show_image(_halves(400, 200), new_media=True)
+    with qtbot.waitSignal(canvas.crop_changed):
+        canvas.show_image(_halves(200, 200), new_media=True)
+    assert canvas.crop == QRect(0, 0, 100, 200)

@@ -1,7 +1,8 @@
 """The media view: an image or video frame with zoom, pan and the tag overlay.
 
 Painted by hand rather than with QLabel or QVideoWidget, so stills and video frames share
-one path for zoom, pan, backdrop and overlay.
+one path for zoom, pan, backdrop and overlay. A crop rule (``core.crop``) picks the part
+of each picture to show, and zoom, pan and the overlay all work on that part.
 
 The overlay answers "what does this file have?" at a glance, over any picture: a chip per
 tag in the tag's colour with its key, a strip of tag colours along the top edge of the
@@ -14,7 +15,16 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum, auto
 
-from PySide6.QtCore import QEasingCurve, QPointF, QRectF, Qt, QTimer, QVariantAnimation, Signal
+from PySide6.QtCore import (
+    QEasingCurve,
+    QPointF,
+    QRect,
+    QRectF,
+    Qt,
+    QTimer,
+    QVariantAnimation,
+    Signal,
+)
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -30,6 +40,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QWidget
 
+from media_tagger.core.crop import CropRule, CropRuleError
 from media_tagger.theme import icons
 from media_tagger.theme.appearance import Backdrop
 from media_tagger.theme.manager import ThemeManager
@@ -66,6 +77,8 @@ class _Mode(Enum):
 
 class MediaCanvas(QWidget):
     zoom_changed = Signal(str)
+    #: The crop on show changed, or the rule failed on a new frame size: see crop, crop_error.
+    crop_changed = Signal()
 
     def __init__(self, theme: ThemeManager, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -81,6 +94,10 @@ class MediaCanvas(QWidget):
         self._drag_from: QPointF | None = None
         self._overlay: Overlay | None = None
         self._overlay_visible = True
+        self._crop_rule: CropRule | None = None
+        self._crop: QRect | None = None
+        self._crop_error = ""
+        self._crop_size: tuple[int, int] | None = None
         self._checker: QPixmap | None = None
         self._toast_text = ""
         self._toast_color = ""
@@ -100,6 +117,24 @@ class MediaCanvas(QWidget):
     @property
     def image(self) -> QImage | None:
         return self._image
+
+    @property
+    def crop(self) -> QRect | None:
+        """The part of the picture on show, or None for all of it."""
+        return self._crop
+
+    @property
+    def crop_error(self) -> str:
+        """Why the crop rule failed on this frame size, or ""."""
+        return self._crop_error
+
+    def set_crop_rule(self, rule: CropRule | None) -> None:
+        if rule == self._crop_rule:
+            return
+        self._crop_rule = rule
+        self._crop_size = None
+        self._update_crop()
+        self.zoom_fit()
 
     @property
     def message(self) -> str:
@@ -123,6 +158,7 @@ class MediaCanvas(QWidget):
         self._image = image
         self._mode = _Mode.MEDIA
         self._loading_timer.stop()
+        self._update_crop()
         if new_media:
             self._fit = True
             self._pan = QPointF()
@@ -168,7 +204,8 @@ class MediaCanvas(QWidget):
         scale = min(max(old_scale * factor, lowest), MAX_ZOOM / self.devicePixelRatioF())
         u = (anchor.x() - old_rect.x()) / old_scale
         v = (anchor.y() - old_rect.y()) / old_scale
-        width, height = self._image.width() * scale, self._image.height() * scale
+        source = self._source()
+        width, height = source.width() * scale, source.height() * scale
         self._fit = False
         self._scale = scale
         self._pan = QPointF(
@@ -196,7 +233,7 @@ class MediaCanvas(QWidget):
                 painter.fillRect(target, QBrush(self._checker_tile()))
             smooth = self._effective_scale() * self.devicePixelRatioF() < 2.0
             painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, smooth)
-            painter.drawImage(target, self._image)
+            painter.drawImage(target, self._image, self._source())
             if self._overlay_visible and self._overlay is not None:
                 self._paint_tag_strip(painter, target)
         elif self._mode is _Mode.MESSAGE and self._message[1]:
@@ -267,15 +304,16 @@ class MediaCanvas(QWidget):
     def _fit_scale(self) -> float:
         if self._image is None or self._image.isNull():
             return 1.0
-        return min(self.width() / self._image.width(), self.height() / self._image.height())
+        source = self._source()
+        return min(self.width() / source.width(), self.height() / source.height())
 
     def _effective_scale(self) -> float:
         return self._fit_scale() if self._fit else self._scale
 
     def _image_rect(self) -> QRectF:
-        assert self._image is not None
         scale = self._effective_scale()
-        width, height = self._image.width() * scale, self._image.height() * scale
+        source = self._source()
+        width, height = source.width() * scale, source.height() * scale
         return QRectF(
             (self.width() - width) / 2 + self._pan.x(),
             (self.height() - height) / 2 + self._pan.y(),
@@ -283,13 +321,42 @@ class MediaCanvas(QWidget):
             height,
         )
 
+    def _source(self) -> QRectF:
+        """The part of the image on show: the crop, else the whole image."""
+        assert self._image is not None
+        return QRectF(self._crop if self._crop is not None else self._image.rect())
+
+    def _update_crop(self) -> None:
+        """Work out the crop for this picture's size; the rule runs once per size.
+
+        Only a new picture or a new rule comes here, never loading, so stepping through
+        files of one size doesn't flash the crop off and on.
+        """
+        image = self._image
+        size = None if image is None or image.isNull() else (image.width(), image.height())
+        if size is not None and size == self._crop_size:
+            return
+        self._crop_size = size
+        crop, error = None, ""
+        if self._crop_rule is not None and size is not None:
+            try:
+                box = self._crop_rule.box(*size)
+            except CropRuleError as failure:
+                error = str(failure)
+            else:
+                if (box.width, box.height) != size:
+                    crop = QRect(box.left, box.top, box.width, box.height)
+        if crop != self._crop or error != self._crop_error:
+            self._crop, self._crop_error = crop, error
+            self.crop_changed.emit()
+
     def _clamp_pan(self) -> None:
         if self._image is None or self._fit:
             self._pan = QPointF()
             return
-        scale = self._scale
-        reach_x = max(0.0, (self._image.width() * scale - self.width()) / 2)
-        reach_y = max(0.0, (self._image.height() * scale - self.height()) / 2)
+        scale, source = self._scale, self._source()
+        reach_x = max(0.0, (source.width() * scale - self.width()) / 2)
+        reach_y = max(0.0, (source.height() * scale - self.height()) / 2)
         self._pan = QPointF(
             min(max(self._pan.x(), -reach_x), reach_x), min(max(self._pan.y(), -reach_y), reach_y)
         )
