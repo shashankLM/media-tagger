@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 import pytest
@@ -9,7 +10,7 @@ from pytestqt.qtbot import QtBot
 
 from media_tagger.core.media import collect
 from media_tagger.core.tagset import TagSet
-from media_tagger.core.workspace import Workspace
+from media_tagger.core.workspace import Workspace, tag_root
 from media_tagger.ui.export_dialog import ExportDialog, ExportFormat, default_target, run_export
 
 pytestmark = pytest.mark.gui
@@ -36,6 +37,17 @@ def test_files_go_beside_the_media_and_link_folders_next_to_it(
     assert default_target(workspace, ExportFormat.CSV) == photos / "photos-tags.csv"
     assert default_target(workspace, ExportFormat.JSON) == photos / "photos-tags.json"
     assert default_target(workspace, ExportFormat.FOLDERS) == photos.parent / "photos-by-tag"
+
+
+def test_a_folder_inside_a_tagged_folder_exports_under_its_own_name(
+    workspace: Workspace, photos: Path
+) -> None:
+    (photos / "sub").mkdir()
+    shutil.copy(photos / "p0.png", photos / "sub" / "q0.png")
+    folder, items = collect([photos / "sub"])
+    inner = Workspace.open(folder, items, root=tag_root(folder))
+    assert default_target(inner, ExportFormat.CSV) == photos / "sub-tags.csv"
+    assert default_target(inner, ExportFormat.FOLDERS) == photos.parent / "sub-by-tag"
 
 
 def test_each_export_reports_what_it_made(workspace: Workspace, tmp_path: Path) -> None:

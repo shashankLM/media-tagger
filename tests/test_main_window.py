@@ -378,6 +378,54 @@ def test_tags_survive_reopening_the_folder(qtbot: QtBot, window: MainWindow, pho
     assert window.workspace.counts() == (1, 1)
 
 
+@pytest.fixture
+def sub(photos: Path) -> Path:
+    """A folder inside ``photos`` with two pictures, q0.png and q1.png."""
+    inner = photos / "sub"
+    inner.mkdir()
+    for index in range(2):
+        shutil.copy(photos / f"p{index}.png", inner / f"q{index}.png")
+    return inner
+
+
+def test_a_folder_inside_a_tagged_folder_shows_and_adds_to_its_tags(
+    qtbot: QtBot, window: MainWindow, photos: Path, sub: Path
+) -> None:
+    _open(qtbot, window, photos)
+    window.library.set_current("sub/q0.png")
+    window.commands["tag_1"].trigger()
+    _open(qtbot, window, sub)
+    assert window.workspace is not None
+    assert [item.rel for item in window.workspace.items] == ["sub/q0.png", "sub/q1.png"]
+    assert _tags(window, "sub/q0.png") == {"rain"}
+    assert window.windowTitle().startswith("sub")
+    assert Settings().recent_folders()[0] == str(sub.resolve())
+    assert "Using the tags of photos" in _badges(window)
+    window.commands["next"].trigger()
+    window.commands["tag_2"].trigger()
+    assert not (sub / DATA_DIR_NAME).exists()
+    assert '"sub/q1.png"' in (photos / DATA_DIR_NAME / LOG_FILE).read_text(encoding="utf-8")
+    _open(qtbot, window, sub / "q1.png")
+    assert window.current is not None and window.current.rel == "sub/q1.png"
+
+
+def test_windows_on_a_tagged_folder_and_a_folder_inside_it_edit_one_at_a_time(
+    qtbot: QtBot, window: MainWindow, theme: ThemeManager, photos: Path, sub: Path
+) -> None:
+    _open(qtbot, window, photos)
+    window.commands["tag_1"].trigger()
+    second = _window(qtbot, theme)
+    _open(qtbot, second, sub)
+    assert second.workspace is not None and second.workspace.read_only
+    note = second.statusBar().currentMessage()
+    assert f"Another Media Tagger window is editing the tags kept in {photos.resolve()}" in note
+    assert "press F5" in note
+    _open(qtbot, window, sub)
+    third = _window(qtbot, theme)
+    _open(qtbot, third, photos)
+    assert third.workspace is not None and third.workspace.read_only
+
+
 def test_hidden_panels_stay_hidden_next_time(
     qtbot: QtBot, window: MainWindow, theme: ThemeManager
 ) -> None:

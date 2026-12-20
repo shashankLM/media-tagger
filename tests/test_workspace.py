@@ -16,6 +16,7 @@ from media_tagger.core.workspace import (
     TAGSET_FILE,
     ReadOnlyError,
     Workspace,
+    tag_root,
 )
 
 
@@ -26,6 +27,15 @@ def folder(tmp_path: Path) -> Path:
     for name in ("a.jpg", "b.jpg", "c.mp4"):
         (root / name).write_bytes(b"x")
     return root
+
+
+@pytest.fixture
+def sub(folder: Path) -> Path:
+    """A folder inside ``folder`` holding d.jpg."""
+    inner = folder / "sub"
+    inner.mkdir()
+    (inner / "d.jpg").write_bytes(b"x")
+    return inner
 
 
 def _tagset() -> TagSet:
@@ -184,6 +194,45 @@ def test_a_file_is_found_by_the_path_the_scan_gives_it(folder: Path, tmp_path: P
     assert found is not None and found.rel == "b.jpg"
     assert workspace.item_at(folder.resolve() / "notes.txt") is None
     assert workspace.item_at(tmp_path / "b.jpg") is None
+
+
+def test_the_nearest_folder_with_tag_data_is_the_tag_root(folder: Path, sub: Path) -> None:
+    assert tag_root(sub) == sub.resolve()
+    _open(folder, _tagset()).toggle_tag(["a.jpg"], "night")
+    assert tag_root(sub) == folder.resolve()
+    (sub / DATA_DIR_NAME).mkdir()
+    assert tag_root(sub) == sub.resolve()
+
+
+def test_a_folder_inside_a_tagged_folder_shows_and_adds_to_its_tags(
+    folder: Path, sub: Path
+) -> None:
+    _open(folder, _tagset()).toggle_tag(["sub/d.jpg"], "night")
+    inner = Workspace.open(sub, scan(sub), root=tag_root(sub))
+    assert (inner.root, inner.folder) == (folder.resolve(), sub.resolve())
+    assert [item.rel for item in inner.items] == ["sub/d.jpg"]
+    assert inner.annotation("sub/d.jpg").tags == {"night"}
+    assert inner.tagset.ids() == ["night", "rain"]
+    assert inner.counts() == (1, 0)
+    inner.toggle_tag(["sub/d.jpg"], "rain")
+    assert not (sub / DATA_DIR_NAME).exists()
+    assert _open(folder).annotation("sub/d.jpg").tags == {"night", "rain"}
+
+
+def test_a_read_only_tagged_folder_lends_its_tags_from_the_data_dir(
+    folder: Path, sub: Path
+) -> None:
+    if os.geteuid() == 0:
+        pytest.skip("root ignores directory permissions")
+    folder.chmod(0o555)
+    try:
+        _open(folder, _tagset()).toggle_tag(["sub/d.jpg"], "night")
+        assert tag_root(sub) == folder.resolve()
+        inner = Workspace.open(sub, scan(sub), root=tag_root(sub))
+        assert inner.uses_fallback
+        assert inner.annotation("sub/d.jpg").tags == {"night"}
+    finally:
+        folder.chmod(0o755)
 
 
 def test_tags_of_files_that_are_gone_are_kept_but_not_counted(folder: Path) -> None:

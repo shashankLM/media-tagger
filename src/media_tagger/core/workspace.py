@@ -9,6 +9,11 @@ travel with the media. A read-only folder (a mounted archive, someone else's sha
 back to ``<XDG data>/media-tagger/workspaces/<hash of root>/``, with a ``root.txt`` naming
 the folder it belongs to. If both exist, the one beside the media wins.
 
+**A folder inside a tagged folder** uses that folder's data, the nearest above it
+(``tag_root``), so the tags made from there show and new ones join them. The workspace's
+``root`` is then the tagged folder, which every key is relative to, and its ``folder`` the
+one opened.
+
 **Write, then remember.** Every edit is appended to the log before the in-memory state
 changes, so a failed write (a full disk) leaves memory agreeing with what is on disk.
 
@@ -53,6 +58,16 @@ def find_data_dir(root: Path) -> Path | None:
     return None
 
 
+def tag_root(folder: Path) -> Path:
+    """The folder whose tag data ``folder`` uses: the nearest of it and the folders above it
+    that has some, else ``folder`` itself, where its first edit puts the data."""
+    folder = folder.resolve()
+    for candidate in (folder, *folder.parents):
+        if find_data_dir(candidate) is not None:
+            return candidate
+    return folder
+
+
 def create_data_dir(root: Path) -> Path:
     local = root / DATA_DIR_NAME
     try:
@@ -89,9 +104,12 @@ class Workspace:
         skipped_lines: int = 0,
         *,
         read_only: bool = False,
+        folder: Path | None = None,
     ) -> None:
         self.root = root
-        #: Refuse every write: another window is editing this folder from its own copy.
+        #: The folder opened: ``root``, or a folder inside it that uses its tags.
+        self.folder = root if folder is None else folder
+        #: Refuse every write: another window is editing these tags from its own copy.
         self.read_only = read_only
         self.items: tuple[MediaItem, ...] = tuple(items)
         self.tagset = tagset
@@ -110,28 +128,44 @@ class Workspace:
     @classmethod
     def open(
         cls,
-        root: Path,
+        folder: Path,
         items: Sequence[MediaItem],
         default_tagset: TagSet | None = None,
         *,
+        root: Path | None = None,
         read_only: bool = False,
     ) -> Workspace:
-        """Load the folder's tag data if it has any; otherwise start from ``default_tagset``.
+        """Load the tag data of ``root`` if it has any; otherwise start from ``default_tagset``.
 
-        Raises ``TagSetError`` when the folder's tag set file exists but is unreadable:
+        ``items`` are the files found in ``folder``, keyed relative to it. ``root`` is
+        ``folder`` itself or the folder above it whose tags it uses (``tag_root``); the
+        items are then keyed relative to ``root``, as its tags are.
+
+        Raises ``TagSetError`` when the tag set file exists but is unreadable:
         guessing would mean silently tagging against the wrong set. A ``read_only``
         workspace raises ``ReadOnlyError`` on any write.
         """
-        root = root.resolve()
+        folder = folder.resolve()
+        root = folder if root is None else root.resolve()
+        inside = folder.relative_to(root).as_posix()
+        if inside != ".":
+            items = [replace(item, rel=f"{inside}/{item.rel}") for item in items]
         data_dir = find_data_dir(root)
         tagset = default_tagset.copy() if default_tagset is not None else TagSet()
         if data_dir is None:
-            return cls(root, items, tagset, {}, None, read_only=read_only)
+            return cls(root, items, tagset, {}, None, read_only=read_only, folder=folder)
         if (data_dir / TAGSET_FILE).exists():
             tagset = TagSet.load(data_dir / TAGSET_FILE)
         folded = read(data_dir / LOG_FILE)
         return cls(
-            root, items, tagset, folded.annotations, data_dir, folded.skipped, read_only=read_only
+            root,
+            items,
+            tagset,
+            folded.annotations,
+            data_dir,
+            folded.skipped,
+            read_only=read_only,
+            folder=folder,
         )
 
     @property

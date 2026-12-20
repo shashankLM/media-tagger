@@ -15,6 +15,9 @@ A folder brings its subfolders along, and hidden files and folders are skipped. 
 file opens its folder at that file. Preferences > Behaviour can leave subfolders out, and
 reopen the last folder when Media Tagger starts.
 
+A folder inside a folder you've tagged uses that folder's tags. Open `trips/2024` after
+tagging `trips`, and the tags you made there show, and new ones are added to them.
+
 Pictures: JPEG, PNG, BMP, GIF, WebP and TIFF. Videos: MP4, M4V, MOV, MKV, WebM, AVI, MPEG,
 TS, MTS, M2TS, WMV, FLV and 3GP. Video thumbnails need `ffmpeg` installed; videos play
 without it.
@@ -208,7 +211,8 @@ nobody reviewed.
 
 Only one window at a time can edit a folder. Another window opened on the same folder is
 view-only and says so: close the first, then press {key:reload} in the second to edit
-there. This works within one computer: two computers tagging the same network folder
+there. A folder inside a tagged folder shares that folder's tags, so it counts as the
+same folder. This works within one computer: two computers tagging the same network folder
 aren't kept apart.
 
 A view-only window still shows, filters, crops and exports; it just can't change tags.
@@ -248,6 +252,9 @@ list ({key:shortcuts}) always show the keys bound now.
 | Settings and crop rules | `{path:settings}` |
 | The tag set new folders get | `{path:default_tagset}` |
 | Thumbnails and theme images | `{path:cache}` (safe to delete) |
+
+A folder inside a tagged folder has no `.media-tagger` of its own: it uses the tagged
+folder's, and the status bar says so.
 
 Media files are never changed. `tags.jsonl` only grows: each line is one file's state
 after a change, and the last line for a file wins. Undo adds the earlier state again, so

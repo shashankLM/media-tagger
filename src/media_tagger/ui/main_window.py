@@ -12,9 +12,10 @@ seconds on a slow disk. Each open is a request object; a newer one cancels the o
 result arriving for anything but the latest request is dropped.
 
 **One editing window per folder.** An open locks the folder before reading its log
-(``ui.folder_lock``). A window that finds it locked by another gets a read-only workspace:
-view-only is the user's own toggle or that, so the toggle can't lift it. Reload tries the
-lock again; switching folders or closing lets it go.
+(``ui.folder_lock``): the folder whose tags it uses, which for a folder inside a tagged
+folder is the tagged one. A window that finds it locked by another gets a read-only
+workspace: view-only is the user's own toggle or that, so the toggle can't lift it. Reload
+tries the lock again; switching folders or closing lets it go.
 """
 
 from __future__ import annotations
@@ -63,7 +64,7 @@ from media_tagger.core.media import (
     collect,
 )
 from media_tagger.core.tagset import MAX_HOTKEYS, TagSet, TagSetError, hotkey_for
-from media_tagger.core.workspace import Change, Workspace
+from media_tagger.core.workspace import Change, Workspace, tag_root
 from media_tagger.media.images import ImageLoader
 from media_tagger.media.jobs import JobFailed, JobQueue
 from media_tagger.media.thumbnails import ThumbnailCache
@@ -132,15 +133,20 @@ def _open_workspace(request: _OpenRequest) -> _Opened | None:
     The lock comes before the log is read, so no other window can append between this
     read and this window's first edit.
     """
-    root, items = collect(
+    folder, items = collect(
         request.paths, recursive=request.recursive, cancelled=request.cancelled.is_set
     )
     if request.cancelled.is_set():
         return None
+    root = tag_root(folder)
     lock, error = _lock(root, request.lock)
     try:
         workspace = Workspace.open(
-            root, items, request.default_tagset, read_only=lock is None and not error
+            folder,
+            items,
+            request.default_tagset,
+            root=root,
+            read_only=lock is None and not error,
         )
     except BaseException:
         if lock is not None and lock is not request.lock:
@@ -556,8 +562,8 @@ class MainWindow(QMainWindow):
         self._previous_rel = ""
         self._library.set_workspace(workspace)
         self._show_media(None)
-        self._canvas.set_crop_rule(self._settings.crop_rule(workspace.root))
-        self._settings.add_recent_folder(workspace.root)
+        self._canvas.set_crop_rule(self._settings.crop_rule(workspace.folder))
+        self._settings.add_recent_folder(workspace.folder)
         if workspace.skipped_lines:
             lines = plural(workspace.skipped_lines, "damaged line")
             notes.append(f"Skipped {lines} in the tag log")
@@ -596,13 +602,15 @@ class MainWindow(QMainWindow):
     def _held_elsewhere_note(self) -> str:
         keys = self.commands["reload"].shortcut().toString(QKeySequence.SequenceFormat.NativeText)
         reload = f"press {keys}" if keys else "reload it"
-        return (
-            "This folder is open in another Media Tagger window, so this one is view-only. "
-            f"Close it there, then {reload} to edit here."
-        )
+        workspace = self._workspace
+        if workspace is not None and workspace.folder != workspace.root:
+            held = f"Another Media Tagger window is editing the tags kept in {workspace.root}"
+        else:
+            held = "This folder is open in another Media Tagger window"
+        return f"{held}, so this one is view-only. Close it there, then {reload} to edit here."
 
     def _choose_folder(self) -> None:
-        start = str(self._workspace.root) if self._workspace is not None else str(Path.home())
+        start = str(self._workspace.folder) if self._workspace is not None else str(Path.home())
         folder = QFileDialog.getExistingDirectory(self, "Open folder", start)
         if folder:
             self.open_paths([Path(folder)])
@@ -610,7 +618,7 @@ class MainWindow(QMainWindow):
     def _choose_files(self) -> None:
         extensions = sorted(IMAGE_EXTENSIONS | VIDEO_EXTENSIONS)
         patterns = " ".join(f"*{ext} *{ext.upper()}" for ext in extensions)
-        start = str(self._workspace.root) if self._workspace is not None else str(Path.home())
+        start = str(self._workspace.folder) if self._workspace is not None else str(Path.home())
         files, _ = QFileDialog.getOpenFileNames(
             self, "Open files", start, f"Images and videos ({patterns});;All files (*)"
         )
@@ -676,7 +684,7 @@ class MainWindow(QMainWindow):
         """
         if self._workspace is None:
             return
-        self._settings.set_crop_rule(self._workspace.root, rule)
+        self._settings.set_crop_rule(self._workspace.folder, rule)
         if rule is not None:
             self._settings.add_recent_crop_rule(rule)
         self._canvas.set_crop_rule(rule)
@@ -1180,7 +1188,9 @@ class MainWindow(QMainWindow):
             detail = f"{how}, or drop files and folders here"
             self._canvas.show_message("Open a folder to start", detail, icon="folder")
         elif not workspace.items:
-            self._canvas.show_message("No images or videos here", str(workspace.root), icon="image")
+            self._canvas.show_message(
+                "No images or videos here", str(workspace.folder), icon="image"
+            )
         else:
             detail = "Change or clear the filter to see more files"
             self._canvas.show_message("Nothing matches the filter", detail, icon="filter")
@@ -1307,7 +1317,11 @@ class MainWindow(QMainWindow):
             return
         tagged, reviewed = workspace.counts()
         self._status.set_counts(len(workspace.items), tagged, reviewed)
-        if workspace.uses_fallback:
+        root = workspace.root
+        if workspace.folder != root:
+            location = f"Using the tags of {root.name or root}"
+            self._status.set_location(location, str(workspace.data_dir or root))
+        elif workspace.uses_fallback:
             location = "Read-only folder: tags kept in app data"
             self._status.set_location(location, str(workspace.data_dir))
         else:
@@ -1315,7 +1329,7 @@ class MainWindow(QMainWindow):
 
     def _refresh_title(self) -> None:
         workspace = self._workspace
-        name = (workspace.root.name or str(workspace.root)) if workspace is not None else ""
+        name = (workspace.folder.name or str(workspace.folder)) if workspace is not None else ""
         self.setWindowTitle(f"{name} — {APP_NAME}" if name else APP_NAME)
 
     def _update_actions(self) -> None:
