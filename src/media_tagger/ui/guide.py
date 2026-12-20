@@ -1,78 +1,158 @@
-"""Help > How tagging works: what tags and reviewed mean, naming the keys bound now."""
+"""Help > User guide: the pages of resources/user-guide.md, naming the keys bound now.
+
+The guide is Markdown, a page per ``#`` heading. In it ``{key:<command>}`` stands for the
+first key bound to a command, or the command's name when it has none, and
+``{path:<place>}`` for a place on this computer, written inside code so that nothing in a
+path reads as Markdown. Neither is ever written out: shortcuts and XDG folders differ from
+one person to the next.
+"""
 
 from __future__ import annotations
 
-import html
+import re
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
 
-from PySide6.QtGui import QPalette
-from PySide6.QtWidgets import QDialog, QTextBrowser, QVBoxLayout, QWidget
+from PySide6.QtCore import QUrl
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import QDialog, QHBoxLayout, QListWidget, QTextBrowser, QWidget
 
-from media_tagger.core.export import NO_TAGS_FOLDER
+from media_tagger import update
+from media_tagger.core import paths
+from media_tagger.core.defaults import DEFAULT_TAGSET_FILE
+from media_tagger.core.workspace import fallback_root
+from media_tagger.desktop import RESOURCES
 from media_tagger.theme.manager import ThemeManager
 from media_tagger.ui.actions import Actions
+from media_tagger.ui.settings import SETTINGS_FILE
+
+GUIDE_FILE = RESOURCES / "user-guide.md"
+_PLACEHOLDER = re.compile(r"\{(key|path):(\w+)\}")
+#: A backslash takes away the Markdown meaning of any ASCII punctuation.
+_PUNCTUATION = re.compile(r"([!-/:-@\[-`{-~])")
+_WEB = frozenset({"http", "https"})
 
 
-class TaggingGuide(QDialog):
+@dataclass(frozen=True, slots=True)
+class Page:
+    title: str
+    markdown: str
+
+    @property
+    def anchor(self) -> str:
+        """What a link to the page names: ``[crop rules](#crop-rules)``."""
+        return re.sub(r"[^a-z0-9]+", "-", self.title.lower()).strip("-")
+
+
+def pages(text: str) -> list[Page]:
+    """The pages of ``text``: each ``# `` heading outside a code block starts one."""
+    chunks: list[list[str]] = []
+    fenced = False
+    for line in text.splitlines():
+        fenced ^= line.startswith("```")
+        if line.startswith("# ") and not fenced:
+            chunks.append([])
+        if chunks:
+            chunks[-1].append(line)
+    return [Page(chunk[0].removeprefix("# ").strip(), "\n".join(chunk)) for chunk in chunks]
+
+
+def fill(markdown: str, key: Callable[[str], str], place: Callable[[str], str]) -> str:
+    """``markdown`` with every placeholder filled in; ``KeyError`` names an unknown one."""
+
+    def replace(match: re.Match[str]) -> str:
+        kind, name = match.groups()
+        return key(name) if kind == "key" else place(name)
+
+    return _PLACEHOLDER.sub(replace, markdown)
+
+
+def _places() -> dict[str, Path]:
+    return {
+        "settings": paths.config_dir() / SETTINGS_FILE,
+        "default_tagset": paths.config_dir() / DEFAULT_TAGSET_FILE,
+        "cache": paths.cache_dir(),
+        "workspaces": fallback_root(),
+        "install": update.install_clone(),
+    }
+
+
+def _home_relative(path: Path) -> str:
+    home = Path.home()
+    return f"~/{path.relative_to(home)}" if path.is_relative_to(home) else str(path)
+
+
+def _plain(text: str) -> str:
+    """``text`` escaped so that Markdown shows it as it is."""
+    return _PUNCTUATION.sub(r"\\\1", text)
+
+
+class UserGuide(QDialog):
     def __init__(
         self, theme: ThemeManager, commands: Actions, parent: QWidget | None = None
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("How tagging works")
+        self.setWindowTitle("User guide")
+        self._theme = theme
         self._commands = commands
+        self._pages = pages(GUIDE_FILE.read_text(encoding="utf-8"))
         metrics = theme.metrics
-        self._view = QTextBrowser()
-        self._view.setOpenLinks(False)
-        self._view.document().setDocumentMargin(metrics.pad(14))
-        layout = QVBoxLayout(self)
+        self.contents = QListWidget()
+        self.contents.setObjectName("Contents")
+        # Choosing a row lays the rows out: unstyled, they would keep a height without padding.
+        self.contents.ensurePolished()
+        self.contents.addItems([page.title for page in self._pages])
+        self.contents.setCurrentRow(0)
+        self.contents.currentRowChanged.connect(self._show)
+        self.view = QTextBrowser()
+        self.view.setOpenLinks(False)
+        self.view.anchorClicked.connect(self._follow)
+        self.view.document().setDocumentMargin(metrics.pad(14))
+        layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(self._view)
-        self.resize(metrics.px(560), metrics.px(640))
+        layout.setSpacing(0)
+        layout.addWidget(self.contents)
+        layout.addWidget(self.view, 1)
+        self.resize(metrics.px(860), metrics.px(640))
+        theme.changed.connect(self._fit_contents)
         self.refresh()
 
     def text(self) -> str:
-        return self._view.toPlainText()
+        """The page on show, as plain text."""
+        return self.view.toPlainText()
+
+    def page(self) -> str:
+        """The anchor of the page on show."""
+        return self._pages[self.contents.currentRow()].anchor
+
+    def show_page(self, anchor: str) -> None:
+        """Show the page ``anchor`` names; ``ValueError`` when none does."""
+        self.contents.setCurrentRow([page.anchor for page in self._pages].index(anchor))
 
     def refresh(self) -> None:
-        """Name the keys bound now: shortcuts can change while the window is kept."""
-        key_color = self.palette().color(QPalette.ColorRole.Highlight).name()
-        style = f"<style>span.k {{ color: {key_color}; font-weight: 600; }}</style>"
-        self._view.setHtml(style + self._body())
+        """Show the page again with the keys bound now: they can change while it is kept."""
+        self._fit_contents()
+        self._show(self.contents.currentRow())
+
+    def _fit_contents(self) -> None:
+        width = self.contents.sizeHintForColumn(0) + 2 * self.contents.frameWidth()
+        self.contents.setFixedWidth(width + self._theme.metrics.pad(24))
+
+    def _show(self, row: int) -> None:
+        places = {name: _home_relative(path) for name, path in _places().items()}
+        self.view.setMarkdown(fill(self._pages[row].markdown, self._key, places.__getitem__))
 
     def _key(self, action_id: str) -> str:
         """The key bound to ``action_id``, or the command's name when it has none."""
         key = self._commands.key_text(action_id)
         if key:
-            return f"<span class='k'>{html.escape(key)}</span>"
+            return f"**{_plain(key)}**"
         name = self._commands[action_id].text().replace("&&", "&")
-        return f"“{html.escape(name)}”"
+        return f"“{_plain(name)}”"
 
-    def _body(self) -> str:
-        key = self._key
-        return (
-            "<h3>Tags</h3>"
-            "<p>A tag's number key, shown beside it, turns the tag on or off for the current "
-            "file, or for every selected file. A file can have several tags. To make a tag, "
-            "type its name under the list and press Enter.</p>"
-            "<h3>Reviewed means done</h3>"
-            "<p>Tags record what you saw; reviewed records that you have finished with the "
-            "file. That matters most for files with no tags:</p>"
-            "<ul>"
-            "<li><b>Reviewed, no tags:</b> checked, and nothing applies. "
-            "A negative example.</li>"
-            "<li><b>Not reviewed, no tags:</b> nobody has looked at it yet.</li>"
-            "</ul>"
-            f"<p>{key('review_next')} marks the file reviewed and moves to the next one; "
-            f"{key('next')} moves on without marking it. {key('toggle_reviewed')} turns "
-            f"reviewed on or off. {key('next_unreviewed')} jumps to the next file not yet "
-            "reviewed, so you can stop and pick up where you left off.</p>"
-            "<p>If every file gets at least one tag, you can ignore reviewed: give files "
-            "where nothing applies a tag such as “none”.</p>"
-            "<h3>Keeping track</h3>"
-            "<p>The status bar counts tagged and reviewed files. Above the file list, the "
-            "drop-down narrows it to Tagged, Untagged, Reviewed or Not reviewed files, and "
-            "the filter box takes <code>is:reviewed</code> and <code>-is:reviewed</code>.</p>"
-            "<h3>Exports</h3>"
-            "<p>CSV and JSON exports record whether each file is reviewed. The folder export "
-            f"puts reviewed files with no tags in “{html.escape(NO_TAGS_FOLDER)}” and leaves "
-            "out untagged files nobody reviewed.</p>"
-        )
+    def _follow(self, url: QUrl) -> None:
+        if url.scheme() in _WEB:
+            QDesktopServices.openUrl(url)
+        else:
+            self.show_page(url.fragment())

@@ -1,4 +1,4 @@
-"""The keyboard cheat sheet (F1): every shortcut as currently bound, grouped by menu."""
+"""The keyboard cheat sheet: every shortcut as currently bound, grouped by menu."""
 
 from __future__ import annotations
 
