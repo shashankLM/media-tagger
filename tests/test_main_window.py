@@ -24,6 +24,7 @@ from media_tagger.ui.crop_dialog import CropRuleDialog
 from media_tagger.ui.folder_lock import FolderLock
 from media_tagger.ui.library import QuickFilter
 from media_tagger.ui.main_window import MainWindow, human_size
+from media_tagger.ui.preferences import PreferencesDialog
 from media_tagger.ui.settings import Behavior, Settings
 
 pytestmark = pytest.mark.gui
@@ -605,3 +606,20 @@ def test_the_tag_set_pencil_is_disabled_in_a_view_only_window(
     second = _window(qtbot, theme)
     _open(qtbot, second, photos)
     assert not _tool_button(second, "Edit tag set").isEnabled()
+
+
+def test_key_hints_name_the_keys_bound_now(
+    qtbot: QtBot, window: MainWindow, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert _tool_button(window, "Edit tag set").toolTip() == "Edit tag set (Ctrl+T)"
+    rebound = {"edit_tagset": ["Ctrl+Shift+E"], "review_next": ["Ctrl+Return"], "faster": []}
+    monkeypatch.setattr(PreferencesDialog, "exec", lambda _dialog: 1)
+    monkeypatch.setattr(PreferencesDialog, "overrides", lambda _dialog: rebound)
+    window.commands["preferences"].trigger()
+    assert _tool_button(window, "Edit tag set").toolTip() == "Edit tag set (Ctrl+Shift+E)"
+    hints = {label.text() for label in window.tag_panel.findChildren(QLabel)}
+    assert "No tags yet. Type a name below and press Enter, or press Ctrl+Shift+E." in hints
+    assert window.tag_panel.reviewed.toolTip() == (
+        "Ctrl+Return marks reviewed and moves on; Shift+Return toggles"
+    )
+    assert _tool_button(window, "Playback speed").toolTip() == "Playback speed  ( [  \\ )"

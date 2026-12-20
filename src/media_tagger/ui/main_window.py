@@ -217,6 +217,7 @@ class MainWindow(QMainWindow):
         self._theme_group = self._build_theme_menu(self._submenus["themes"])
         self._crop_choices = QActionGroup(self)
         self._connect()
+        self._refresh_key_hints()
         self._restore_layout()
         self._apply_behavior()
         self._apply_theme()
@@ -987,6 +988,12 @@ class MainWindow(QMainWindow):
         if len(self._library.selected_rows()) > 1:
             self._library.set_current(self._library.current_rel())
 
+    def _refresh_key_hints(self) -> None:
+        """Hints that name keys name the ones bound now, not the defaults."""
+        key = self.commands.key_text
+        self._tags.set_key_hints(key("edit_tagset"), key("review_next"), key("toggle_reviewed"))
+        self._transport.set_speed_keys(key("slower"), key("faster"), key("normal_speed"))
+
     def _preferences(self) -> None:
         overrides = self._settings.shortcut_overrides()
         dialog = PreferencesDialog(self._theme, self._behavior, self.commands, overrides, self)
@@ -998,6 +1005,7 @@ class MainWindow(QMainWindow):
         overrides = dialog.overrides()
         self._settings.set_shortcut_overrides(overrides)
         self.commands.apply_shortcuts(overrides)
+        self._refresh_key_hints()
         if self._current is None:
             self._show_placeholder()
 

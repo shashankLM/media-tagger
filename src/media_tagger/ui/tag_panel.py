@@ -229,7 +229,6 @@ class TagPanel(QWidget):
         self._set_name.setObjectName("Dim")
         self._edit = QToolButton()
         self._edit.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self._edit.setToolTip("Edit tag set (Ctrl+T)")
         self._edit.clicked.connect(self.edit_requested)
         header = QHBoxLayout()
         header.setContentsMargins(0, 0, 0, 0)
@@ -242,7 +241,7 @@ class TagPanel(QWidget):
 
         self.list = TagList(theme)
         self.list.toggled.connect(self.toggled)
-        self._hint = QLabel("No tags yet. Type a name below and press Enter, or press Ctrl+T.")
+        self._hint = QLabel()
         self._hint.setObjectName("Dim")
         self._hint.setWordWrap(True)
         holder = QWidget()
@@ -267,7 +266,6 @@ class TagPanel(QWidget):
         self.reviewed = QPushButton("Mark reviewed")
         self.reviewed.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.reviewed.setCheckable(True)
-        self.reviewed.setToolTip("Enter marks reviewed and moves on; Shift+Enter toggles")
         self.reviewed.clicked.connect(self.reviewed_clicked)
 
         info_title = QLabel("FILE")
@@ -291,6 +289,7 @@ class TagPanel(QWidget):
         self._info_box = QWidget()
         self._info_box.setLayout(self._info)
         layout.addWidget(self._info_box)
+        self.set_key_hints("", "", "")
         theme.changed.connect(self._apply_theme)
         self._apply_theme()
 
@@ -317,6 +316,16 @@ class TagPanel(QWidget):
             if count
             else "Add a tag…"
         )
+
+    def set_key_hints(self, edit_tagset: str, review_next: str, toggle_reviewed: str) -> None:
+        """Name the keys bound to these commands in the hints; "" leaves a key out."""
+        self._edit.setToolTip(f"Edit tag set ({edit_tagset})" if edit_tagset else "Edit tag set")
+        or_press = f", or press {edit_tagset}" if edit_tagset else ""
+        self._hint.setText(f"No tags yet. Type a name below and press Enter{or_press}.")
+        reviewed = [f"{review_next} marks reviewed and moves on"] if review_next else []
+        if toggle_reviewed:
+            reviewed.append(f"{toggle_reviewed} toggles")
+        self.reviewed.setToolTip("; ".join(reviewed))
 
     def set_editable(self, editable: bool) -> None:
         self.list.set_editable(editable)

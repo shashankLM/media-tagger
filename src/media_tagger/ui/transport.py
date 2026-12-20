@@ -94,7 +94,7 @@ class Transport(QWidget):
         self._speed = QToolButton()
         self._speed.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._speed.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        self._speed.setToolTip("Playback speed  ( [  ]  \\ )")
+        self.set_speed_keys("", "", "")
         menu = QMenu(self._speed)
         for rate in SPEEDS:
             menu.addAction(speed_label(rate)).triggered.connect(
@@ -126,6 +126,11 @@ class Transport(QWidget):
         theme.changed.connect(self._apply_theme)
         self._apply_theme()
         self.set_video_mode(False)
+
+    def set_speed_keys(self, slower: str, faster: str, normal: str) -> None:
+        """Name the keys bound to the speed commands in the speed button's tooltip."""
+        keys = "  ".join(key for key in (slower, faster, normal) if key)
+        self._speed.setToolTip(f"Playback speed  ( {keys} )" if keys else "Playback speed")
 
     def set_video_mode(self, video: bool) -> None:
         for action_id in (*_VIDEO_BUTTONS, *_TOGGLES):
