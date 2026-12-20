@@ -29,12 +29,12 @@ test:  ## Run the test suite (offscreen, no network)
 	$(PYTHON) -m pytest
 
 lint:  ## Check lint and formatting
-	$(PYTHON) -m ruff check src tests packaging
-	$(PYTHON) -m ruff format --check src tests packaging
+	$(PYTHON) -m ruff check src tests packaging main.py
+	$(PYTHON) -m ruff format --check src tests packaging main.py
 
 format:  ## Apply formatting and safe lint fixes
-	$(PYTHON) -m ruff format src tests packaging
-	$(PYTHON) -m ruff check --fix src tests packaging
+	$(PYTHON) -m ruff format src tests packaging main.py
+	$(PYTHON) -m ruff check --fix src tests packaging main.py
 
 clean:  ## Remove build output (keeps bin/)
 	rm -rf build dist src/*.egg-info .pytest_cache .ruff_cache

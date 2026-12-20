@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -61,13 +62,13 @@ _REFRESH_TIMEOUT_S = 30
 def launch_command() -> list[str]:
     """How the menu entry starts this installation, as absolute paths.
 
-    In order: ``$MEDIA_TAGGER_EXEC`` (set by the checkout's bin/ launcher), the
-    ``media-tagger`` script beside this Python (pip, venv or conda), one on ``PATH``, and
-    last this Python running the package.
+    In order: ``$MEDIA_TAGGER_EXEC`` (the path of the checkout's bin/ launcher, or the
+    command line main.py passes), the ``media-tagger`` script beside this Python (pip, venv
+    or conda), one on ``PATH``, and last this Python running the package.
     """
     override = os.environ.get("MEDIA_TAGGER_EXEC", "")
     if override:
-        return [override]
+        return [override] if Path(override).is_file() else shlex.split(override)
     beside = Path(sys.executable).with_name(APP_ID)
     if beside.is_file() and os.access(beside, os.X_OK):
         return [str(beside)]
