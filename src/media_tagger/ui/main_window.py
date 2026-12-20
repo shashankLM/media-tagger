@@ -81,6 +81,7 @@ from media_tagger.ui.settings import Settings
 from media_tagger.ui.status import StatusBar
 from media_tagger.ui.tag_panel import TagPanel, TagRow
 from media_tagger.ui.tagset_editor import TagSetEditor
+from media_tagger.ui.text import plural
 from media_tagger.ui.transport import SPEEDS, Transport, format_time, speed_label
 
 PREFETCH_AHEAD = 3
@@ -103,6 +104,8 @@ class _OpenRequest:
     select: str | None
     #: The window's lock, kept if the request opens the same folder again.
     lock: FolderLock | None
+    #: Said with the outcome, as "Opening…" would replace anything said before it.
+    notes: tuple[str, ...] = ()
     cancelled: threading.Event = field(default_factory=threading.Event)
 
 
@@ -249,16 +252,19 @@ class MainWindow(QMainWindow):
         """Open files and folders. A single file opens its folder, showing that file."""
         candidates = [path.expanduser() for path in paths]
         existing = [path for path in candidates if path.exists()]
+        notes: tuple[str, ...] = ()
         if len(existing) < len(candidates):
             missing = next(path for path in candidates if not path.exists())
-            self._status.say(f"Not found: {missing}")
+            notes = (f"Not found: {missing}",)
         if not existing:
+            self._say_notes(notes)
             return
         if len(existing) == 1 and existing[0].is_file():
-            self._start_open((existing[0].parent,), recursive=False, select=existing[0].name)
+            folder, name = existing[0].parent, existing[0].name
+            self._start_open((folder,), recursive=False, select=name, notes=notes)
         else:
             recursive = self._behavior.scan_subfolders
-            self._start_open(tuple(existing), recursive=recursive, select=select)
+            self._start_open(tuple(existing), recursive=recursive, select=select, notes=notes)
 
     def reopen_last(self) -> None:
         recent = self._settings.recent_folders()
@@ -487,11 +493,18 @@ class MainWindow(QMainWindow):
 
     # -- opening ----------------------------------------------------------------------------
 
-    def _start_open(self, paths: tuple[Path, ...], *, recursive: bool, select: str | None) -> None:
+    def _start_open(
+        self,
+        paths: tuple[Path, ...],
+        *,
+        recursive: bool,
+        select: str | None,
+        notes: tuple[str, ...] = (),
+    ) -> None:
         if self._request is not None:
             self._request.cancelled.set()
         request = _OpenRequest(
-            paths, recursive, self._default_tagset.copy(), select, self._folder_lock
+            paths, recursive, self._default_tagset.copy(), select, self._folder_lock, notes
         )
         self._request = request
         self._last_open = (paths, recursive)
@@ -509,16 +522,25 @@ class MainWindow(QMainWindow):
             return
         self._request = None
         self._status.clearMessage()
+        notes = list(request.notes)
         if isinstance(result, JobFailed):
-            self._status.say(f"Couldn't open {request.paths[0]}: {result.message}")
+            notes.append(f"Couldn't open {request.paths[0]}: {result.message}")
             if self._workspace is None:
                 self._canvas.show_message("Couldn't open the folder", result.message, icon="broken")
         elif result is not None:
-            self._set_workspace(result, request.select)
+            notes += self._set_workspace(result, request.select)
+        self._say_notes(notes)
         self.open_finished.emit()
 
-    def _set_workspace(self, opened: _Opened, select: str | None) -> None:
+    def _say_notes(self, notes: Sequence[str]) -> None:
+        """Say ``notes`` as one message: said one by one, each would replace the last."""
+        if notes:
+            self._status.say("  ·  ".join(notes))
+
+    def _set_workspace(self, opened: _Opened, select: str | None) -> list[str]:
+        """Show ``opened`` and return the notes about it the user should read."""
         workspace = opened.workspace
+        notes = []
         self._keep_lock(opened.lock)
         self._workspace = workspace
         self._current = None
@@ -528,7 +550,8 @@ class MainWindow(QMainWindow):
         self._canvas.set_crop_rule(self._settings.crop_rule(workspace.root))
         self._settings.add_recent_folder(workspace.root)
         if workspace.skipped_lines:
-            self._status.say(f"Skipped {workspace.skipped_lines} damaged lines in the tag log")
+            lines = plural(workspace.skipped_lines, "damaged line")
+            notes.append(f"Skipped {lines} in the tag log")
         if not (select and self._library.set_current(select)):
             self._library.set_current_row(0)
         # A model reset emits no currentChanged.
@@ -538,13 +561,12 @@ class MainWindow(QMainWindow):
         self._refresh_title()
         self._apply_view_only()
         if workspace.read_only:
-            self._status.say(self._held_elsewhere_note())
+            notes.append(self._held_elsewhere_note())
         elif opened.lock_error:
-            self._status.say(
-                f"Couldn't guard this folder against a second window: {opened.lock_error}"
-            )
+            notes.append(f"Couldn't guard this folder against a second window: {opened.lock_error}")
         if not isinstance(QApplication.focusWidget(), QLineEdit):
             self._library.view_focus()
+        return notes
 
     def _keep_lock(self, lock: FolderLock | None) -> None:
         """Hold ``lock`` from now on, letting the previous folder's go."""
@@ -647,19 +669,19 @@ class MainWindow(QMainWindow):
         self._settings.set_crop_rule(self._workspace.root, rule)
         if rule is not None:
             self._settings.add_recent_crop_rule(rule)
-        # Said first, so a rule that fails on this frame replaces it with the reason.
+        self._canvas.set_crop_rule(rule)
         if rule is None:
             self._status.say("No crop for this folder")
+        elif self._canvas.crop_error:
+            self._status.say(f"The crop rule fails on this frame: {self._canvas.crop_error}")
         else:
             self._status.say(f"Cropping this folder with “{rule.label}”")
-        self._canvas.set_crop_rule(rule)
 
     def _on_crop_changed(self) -> None:
         crop, error, rule = self._canvas.crop, self._canvas.crop_error, self._canvas.crop_rule
         label = rule.label if rule is not None else ""
         if error:
             self._status.set_crop("Crop failed", f"{label}: {error}")
-            self._status.say(f"Showing the whole frame, as the crop rule failed: {error}")
         elif crop is not None:
             right, bottom = crop.x() + crop.width(), crop.y() + crop.height()
             self._status.set_crop(

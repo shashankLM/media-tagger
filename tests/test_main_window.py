@@ -529,3 +529,47 @@ def test_a_panel_shown_again_keeps_its_width(qtbot: QtBot, window: MainWindow) -
         qtbot.waitUntil(lambda: splitter.sizes()[0] == 0)
         window.commands[action_id].trigger()
         assert splitter.sizes() == widths
+
+
+def test_a_missing_path_is_still_reported_once_the_rest_opens(
+    qtbot: QtBot, window: MainWindow, photos: Path, tmp_path: Path
+) -> None:
+    gone = tmp_path / "gone"
+    _open(qtbot, window, photos, gone)
+    assert window.statusBar().currentMessage() == f"Not found: {gone}"
+
+
+def test_notes_about_an_opened_folder_are_said_together(
+    qtbot: QtBot, window: MainWindow, theme: ThemeManager, photos: Path
+) -> None:
+    _open(qtbot, window, photos)
+    window.commands["tag_1"].trigger()
+    with (photos / DATA_DIR_NAME / LOG_FILE).open("a", encoding="utf-8") as log:
+        log.write("not json\n")
+    second = _window(qtbot, theme)
+    _open(qtbot, second, photos)
+    assert (
+        second.statusBar()
+        .currentMessage()
+        .startswith(
+            "Skipped 1 damaged line in the tag log  ·  "
+            "This folder is open in another Media Tagger window"
+        )
+    )
+
+
+def test_a_failing_crop_rule_says_why_only_when_it_is_applied(
+    qtbot: QtBot, window: MainWindow, theme: ThemeManager, photos: Path
+) -> None:
+    Settings().set_crop_rule(photos.resolve(), CropRule("right = W // (W - 64)"))
+    _open(qtbot, window, photos)
+    second = _window(qtbot, theme)
+    _open(qtbot, second, photos)
+    qtbot.waitUntil(lambda: second.canvas.crop_error != "")
+    assert "open in another Media Tagger window" in second.statusBar().currentMessage()
+    assert "Crop failed" in _badges(second)
+    Settings().add_recent_crop_rule(CropRule("right = W // (H - 48)", "Broken"))
+    _crop_choices(second)["Broken"].trigger()
+    assert second.statusBar().currentMessage() == (
+        "The crop rule fails on this frame: Line 1: division by zero"
+    )
