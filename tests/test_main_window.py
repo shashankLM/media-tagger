@@ -26,10 +26,11 @@ from media_tagger.ui.export_dialog import ExportDialog
 from media_tagger.ui.folder_lock import FolderLock
 from media_tagger.ui.guide import TaggingGuide
 from media_tagger.ui.library import QuickFilter
-from media_tagger.ui.main_window import MainWindow, human_size
+from media_tagger.ui.main_window import MainWindow
 from media_tagger.ui.preferences import PreferencesDialog
 from media_tagger.ui.settings import Behavior, Settings
 from media_tagger.ui.tagset_editor import TagSetEditor
+from media_tagger.ui.text import human_size
 from media_tagger.ui.update_dialog import UpdateDialog
 
 pytestmark = pytest.mark.gui

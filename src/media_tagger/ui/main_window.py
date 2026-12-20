@@ -82,7 +82,7 @@ from media_tagger.ui.settings import Settings
 from media_tagger.ui.status import StatusBar
 from media_tagger.ui.tag_panel import TagPanel, TagRow
 from media_tagger.ui.tagset_editor import TagSetEditor
-from media_tagger.ui.text import plural
+from media_tagger.ui.text import human_size, plural
 from media_tagger.ui.transport import SPEEDS, Transport, format_time, speed_label
 from media_tagger.ui.update_dialog import UpdateDialog
 
@@ -150,15 +150,6 @@ def _lock(root: Path, held: FolderLock | None) -> tuple[FolderLock | None, str]:
         return FolderLock.acquire(root), ""
     except OSError as error:
         return None, str(error)
-
-
-def human_size(size: int) -> str:
-    value = float(size)
-    for unit in ("bytes", "KB", "MB", "GB"):
-        if value < 1024:
-            return f"{size} bytes" if unit == "bytes" else f"{value:.1f} {unit}"
-        value /= 1024
-    return f"{value:.1f} TB"
 
 
 def _state(have: int, total: int) -> Qt.CheckState:
