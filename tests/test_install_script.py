@@ -1,9 +1,8 @@
 """scripts/install.sh, as far as it runs offline: where it installs, its questions, --uninstall.
 
-Installing downloads Qt, so a real install is run by hand in a throwaway home instead. The
-install without git runs here against a stand-in for GitHub, into a venv whose pip only takes
-notes. The script runs in a session of its own, without a terminal, so its questions take
-their defaults.
+Installing downloads Qt, so a real install is run by hand in a throwaway home instead. Here
+it downloads from a stand-in for GitHub, into a venv whose pip only takes notes. The script
+runs in a session of its own, without a terminal, so its questions take their defaults.
 """
 
 from __future__ import annotations
@@ -43,15 +42,32 @@ print("pip, standing in")
 """
 
 
-def _run(*args: str, **env: str) -> subprocess.CompletedProcess[str]:
+def _run(
+    *args: str, script: Path = SCRIPT, piped: bool = False, **env: str
+) -> subprocess.CompletedProcess[str]:
+    """Run ``script``; ``piped`` hands it to sh on standard input, as ``curl … | sh`` does."""
     return subprocess.run(
-        ["sh", str(SCRIPT), *args],
+        ["sh", "-s", "--", *args] if piped else ["sh", str(script), *args],
+        input=script.read_text(encoding="utf-8") if piped else None,
         env={**os.environ, **env},
         capture_output=True,
         text=True,
         check=False,
         timeout=60,
         start_new_session=True,
+    )
+
+
+def _answer_no(script: Path, **env: str) -> subprocess.CompletedProcess[str]:
+    """Run ``script`` on a terminal, answering no."""
+    return subprocess.run(
+        ["script", "-qec", f"sh {shlex.quote(str(script))}", "/dev/null"],
+        input="n\n",
+        env={**os.environ, **env},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
     )
 
 
@@ -68,21 +84,30 @@ def test_unknown_options_are_refused() -> None:
 
 
 @pytest.mark.skipif(shutil.which("script") is None, reason="script(1) gives it a terminal")
-def test_saying_no_to_the_install_changes_nothing(tmp_path: Path) -> None:
-    result = subprocess.run(
-        ["script", "-qec", f"sh {shlex.quote(str(SCRIPT))}", "/dev/null"],
-        input="n\n",
-        # Were the answer ignored, the clone would fail here rather than reach the network.
-        env={**os.environ, "MEDIA_TAGGER_REPO": str(tmp_path / "no-such-repo")},
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=60,
-    )
+def test_saying_no_to_the_install_changes_nothing() -> None:
+    # Were the answer ignored, the download would fail here rather than reach the network.
+    result = _answer_no(SCRIPT, MEDIA_TAGGER_REPO="http://127.0.0.1:9/someone/media-tagger")
     assert result.returncode == 0, result.stdout
     assert "Install Media Tagger? [Y/n]" in result.stdout
     assert "Nothing was changed." in result.stdout
     assert not update.install_clone().parent.exists()
+
+
+@pytest.mark.skipif(shutil.which("script") is None, reason="script(1) gives it a terminal")
+def test_from_a_clone_made_over_ssh_it_downloads_from_github_over_https(tmp_path: Path) -> None:
+    clone = tmp_path / "clone"
+    (clone / "scripts").mkdir(parents=True)
+    shutil.copy(SCRIPT, clone / "scripts" / "install.sh")
+    (clone / "src" / "media_tagger").mkdir(parents=True)
+    (clone / "src" / "media_tagger" / "__init__.py").write_text("", encoding="utf-8")
+    subprocess.run(["git", "init", "--quiet", str(clone)], check=True)
+    ssh = "git@github.com:someone/media-tagger.git"
+    subprocess.run(["git", "-C", str(clone), "remote", "add", "origin", ssh], check=True)
+    result = _answer_no(clone / "scripts" / "install.sh")
+    assert (
+        "It comes from https://github.com/someone/media-tagger.git as a snapshot" in result.stdout
+    )
+    assert "Nothing was changed." in result.stdout
 
 
 class _UserInstall:
@@ -192,27 +217,28 @@ def _venv_with_pip_stand_in() -> Path:
 
 
 @pytest.mark.parametrize("downloader", ["curl", "wget"])
-def test_without_git_it_installs_and_updates_from_githubs_archive(
+def test_the_install_command_takes_a_snapshot_of_main_even_with_git_at_hand(
     downloader: str, github: FakeGitHub, tmp_path: Path
 ) -> None:
     if shutil.which(downloader) is None:
         pytest.skip(f"{downloader} isn't installed")
-    others = {"curl", "wget"} - {downloader}
-    path = _path_without(tmp_path / "bin", "git", *others)
+    path = _path_without(tmp_path / "bin", *({"curl", "wget"} - {downloader}))
+    assert shutil.which("git", path=path) is not None
     venv = _venv_with_pip_stand_in()
     first = github.publish("first", _app_files("first"))
-    result = _run(PATH=path, MEDIA_TAGGER_REPO=github.repo)
+    result = _run(piped=True, PATH=path, MEDIA_TAGGER_REPO=github.repo)
     assert result.returncode == 0, result.stderr
-    assert "git isn't installed, so it comes as GitHub's archive of main." in result.stdout
+    assert f"It comes from {github.repo} as a snapshot of main" in result.stdout
     assert f"Getting main from {github.web}/archive/refs/heads/main.zip" in result.stdout
     assert f"Media Tagger {first[:7]} is installed." in result.stdout
     assert update.read_record(venv) == Installation(
         Method.USER_ARCHIVE, installed=first, repo=github.repo
     )
     assert os.access(update.install_clone() / "scripts" / "install.sh", os.X_OK)
+    assert not (update.install_clone() / ".git").exists()
 
     second = github.publish("second", _app_files("second"))
-    result = _run(PATH=path)
+    result = _run(piped=True, PATH=path)
     assert result.returncode == 0, result.stderr
     assert f"Media Tagger {second[:7]} is installed." in result.stdout
     assert update.read_record(venv) == Installation(
@@ -222,18 +248,53 @@ def test_without_git_it_installs_and_updates_from_githubs_archive(
     assert (update.install_clone() / "pyproject.toml").read_text() == "# second\n"
 
 
-def test_without_git_curl_or_wget_it_says_what_it_needs(tmp_path: Path) -> None:
-    result = _run(PATH=_path_without(tmp_path / "bin", "git", "curl", "wget"))
+def test_running_it_again_turns_a_clone_install_into_a_snapshot(github: FakeGitHub) -> None:
+    venv = _venv_with_pip_stand_in()
+    clone = update.install_clone()
+    (clone / ".git").mkdir(parents=True)
+    record = {"clone": str(clone), "commit": "a" * 40}
+    (venv / update.RECORD_NAME).write_text(json.dumps(record), encoding="utf-8")
+    first = github.publish("first", _app_files("first"))
+    result = _run(piped=True, MEDIA_TAGGER_REPO=github.repo)
+    assert result.returncode == 0, result.stderr
+    assert "This installs Media Tagger" not in result.stdout
+    assert f"Media Tagger {first[:7]} is installed." in result.stdout
+    assert update.read_record(venv) == Installation(
+        Method.USER_ARCHIVE, installed=first, repo=github.repo
+    )
+    assert not (clone / ".git").exists()
+
+
+def test_the_installed_script_updates_from_its_record_in_a_home_kept_in_git(
+    github: FakeGitHub, isolated_home: Path
+) -> None:
+    venv = _venv_with_pip_stand_in()
+    github.publish("first", _app_files("first"))
+    assert _run(piped=True, MEDIA_TAGGER_REPO=github.repo).returncode == 0
+    subprocess.run(["git", "init", "--quiet", str(isolated_home)], check=True)
+    dotfiles = "http://127.0.0.1:9/someone/dotfiles.git"
+    subprocess.run(
+        ["git", "-C", str(isolated_home), "remote", "add", "origin", dotfiles], check=True
+    )
+    second = github.publish("second", _app_files("second"))
+    result = _run(script=update.install_clone() / "scripts" / "install.sh")
+    assert result.returncode == 0, result.stderr
+    assert f"Media Tagger {second[:7]} is installed." in result.stdout
+    assert update.read_record(venv) == Installation(
+        Method.USER_ARCHIVE, installed=second, repo=github.repo
+    )
+
+
+def test_without_curl_or_wget_it_says_what_it_needs(tmp_path: Path) -> None:
+    result = _run(PATH=_path_without(tmp_path / "bin", "curl", "wget"))
     assert result.returncode == 1
-    assert "comes down with git, curl or wget, and none of them is installed" in result.stderr
+    assert "downloads with curl or wget, and neither is installed" in result.stderr
     assert not update.install_clone().parent.exists()
 
 
-def test_without_git_it_wants_the_repository_on_the_web(tmp_path: Path) -> None:
-    result = _run(
-        PATH=_path_without(tmp_path / "bin", "git"),
-        MEDIA_TAGGER_REPO="git@github.com:someone/media-tagger.git",
-    )
+def test_it_wants_the_repository_on_the_web(tmp_path: Path) -> None:
+    bare = tmp_path / "media-tagger.git"
+    result = _run(MEDIA_TAGGER_REPO=str(bare))
     assert result.returncode == 1
-    assert "git@github.com:someone/media-tagger.git isn't a web address" in result.stderr
+    assert f"{bare} isn't a web address" in result.stderr
     assert not update.install_clone().parent.exists()
