@@ -60,8 +60,11 @@ install it on.
   or for every selected file. A new folder starts with the tag set you edited last.
 - **See the tags.** The tag panel lights up the current file's tags, H shows them over the
   media itself, and every row in the file list marks its tags and whether it is reviewed.
-- **Review.** Enter marks the file reviewed and moves to the next; N jumps to the next
-  file not yet reviewed.
+- **Review.** Reviewed means you're done with a file. A reviewed file with no tags was
+  checked and nothing applies; one not reviewed hasn't been looked at yet, and the exports
+  keep the difference. Enter marks the file reviewed and moves to the next (Down only
+  moves); N jumps to the next file not yet reviewed. Help > How tagging works explains
+  this in the app.
 - **Only look.** Ctrl+L locks tagging, so no key can change a tag.
 - **Crop.** C opens the folder's [crop rule](#crop-rules), say to show one half of
   side-by-side video, and View > Crop switches between recent rules and none. Each folder

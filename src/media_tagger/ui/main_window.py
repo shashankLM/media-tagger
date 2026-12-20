@@ -75,6 +75,7 @@ from media_tagger.ui.cheatsheet import ShortcutSheet
 from media_tagger.ui.crop_dialog import CropRuleDialog
 from media_tagger.ui.export_dialog import ExportDialog
 from media_tagger.ui.folder_lock import FolderLock
+from media_tagger.ui.guide import TaggingGuide
 from media_tagger.ui.library import LibraryPanel
 from media_tagger.ui.preferences import PreferencesDialog
 from media_tagger.ui.settings import Settings
@@ -194,6 +195,7 @@ class MainWindow(QMainWindow):
         self._was_maximized = False
         self._panel_scale = theme.appearance.scale
         self._sheet: ShortcutSheet | None = None
+        self._guide: TaggingGuide | None = None
 
         self._thumbnails = ThumbnailCache(self)
         self._images = ImageLoader(self)
@@ -373,6 +375,7 @@ class MainWindow(QMainWindow):
             "new_tag": self._tags.focus_add,
             "edit_tagset": self._edit_tagset,
             "edit_crop": self._edit_crop,
+            "guide": self._show_guide,
             "shortcuts": self._show_shortcuts,
             "add_to_app_menu": self._add_to_app_menu,
             "remove_from_app_menu": self._remove_from_app_menu,
@@ -1023,6 +1026,14 @@ class MainWindow(QMainWindow):
             dialog.exec()
         finally:
             dialog.deleteLater()
+
+    def _show_guide(self) -> None:
+        if self._guide is None:
+            self._guide = TaggingGuide(self._theme, self.commands, self)
+        self._guide.refresh()
+        self._guide.show()
+        self._guide.raise_()
+        self._guide.activateWindow()
 
     def _show_shortcuts(self) -> None:
         if self._sheet is None:

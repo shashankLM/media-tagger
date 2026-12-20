@@ -23,6 +23,7 @@ from media_tagger.ui.cheatsheet import ShortcutSheet
 from media_tagger.ui.crop_dialog import CropRuleDialog
 from media_tagger.ui.export_dialog import ExportDialog
 from media_tagger.ui.folder_lock import FolderLock
+from media_tagger.ui.guide import TaggingGuide
 from media_tagger.ui.library import QuickFilter
 from media_tagger.ui.main_window import MainWindow, human_size
 from media_tagger.ui.preferences import PreferencesDialog
@@ -621,10 +622,35 @@ def test_key_hints_name_the_keys_bound_now(
     assert _tool_button(window, "Edit tag set").toolTip() == "Edit tag set (Ctrl+Shift+E)"
     hints = {label.text() for label in window.tag_panel.findChildren(QLabel)}
     assert "No tags yet. Type a name below and press Enter, or press Ctrl+Shift+E." in hints
-    assert window.tag_panel.reviewed.toolTip() == (
+    assert window.tag_panel.reviewed.toolTip().splitlines()[-1] == (
         "Ctrl+Return marks reviewed and moves on; Shift+Return toggles"
     )
     assert _tool_button(window, "Playback speed").toolTip() == "Playback speed  ( [  \\ )"
+
+
+def test_the_reviewed_button_says_what_reviewed_means(window: MainWindow) -> None:
+    meaning = [
+        "Reviewed means you're done with this file.",
+        "A reviewed file with no tags was checked and nothing applies.",
+    ]
+    keys = "Return marks reviewed and moves on; Shift+Return toggles"
+    assert window.tag_panel.reviewed.toolTip().splitlines() == [*meaning, keys]
+    window.tag_panel.set_key_hints("", "", "")
+    assert window.tag_panel.reviewed.toolTip().splitlines() == meaning
+
+
+def test_the_guide_explains_reviewed_with_the_keys_bound_now(window: MainWindow) -> None:
+    window.commands["guide"].trigger()
+    guide = window.findChild(TaggingGuide)
+    assert guide is not None
+    assert guide.isVisible()
+    assert "Reviewed, no tags: checked, and nothing applies." in guide.text()
+    assert "Return marks the file reviewed and moves to the next one; Down moves" in guide.text()
+    window.commands.apply_shortcuts({"review_next": ["Ctrl+Return"], "next": []})
+    window.commands["guide"].trigger()
+    assert window.findChildren(TaggingGuide) == [guide]
+    assert "Ctrl+Return marks the file reviewed" in guide.text()
+    assert "“Next file” moves on without marking it" in guide.text()
 
 
 @pytest.mark.parametrize(
