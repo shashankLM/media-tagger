@@ -49,6 +49,10 @@ modules that must never import Qt; a new Qt-free module goes on that list.
   Help > Reset calls `discard()`, which drops unwritten values and turns writes off, then
   removes the parts in `core/reset.py`. Tags and the cache's lock folder are never among
   them.
+- **User guide.** Help > User guide shows `resources/user-guide.md`, a page per `#`
+  heading. Write keys as `{key:<action id>}` and places as `{path:<name>}`, inside code,
+  never spelled out: shortcuts and XDG folders differ per person. `tests/test_guide.py`
+  renders every page and checks its links.
 
 ## Tests
 

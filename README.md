@@ -142,6 +142,8 @@ to make the menu start a different installation.
 
 ## Using it
 
+Help > User guide (F1) explains all of this in the app, with the keys you have set.
+
 - **Open** folders or files: `media-tagger PATH...`, File > Open folder (Ctrl+O), or drop
   them on the window. A folder brings its subfolders along unless Preferences say not to;
   hidden files and folders are skipped. A single file opens its folder at that file.
@@ -153,8 +155,7 @@ to make the menu start a different installation.
 - **Review.** Reviewed means you're done with a file. A reviewed file with no tags was
   checked and nothing applies; one not reviewed hasn't been looked at yet, and the exports
   keep the difference. Enter marks the file reviewed and moves to the next (Down only
-  moves); N jumps to the next file not yet reviewed. Help > How tagging works explains
-  this in the app.
+  moves); N jumps to the next file not yet reviewed.
 - **Only look.** Ctrl+L locks tagging, so no key can change a tag.
 - **Crop.** C opens the folder's [crop rule](#crop-rules), say to show one half of
   side-by-side video, and View > Crop switches between recent rules and none. Each folder
@@ -177,7 +178,7 @@ to make the menu start a different installation.
 
 ## Keys
 
-F1 lists every shortcut. The ones used most:
+F1 opens the user guide and Shift+F1 lists every shortcut. The ones used most:
 
 | Keys                          | Action                                 |
 | ----------------------------- | -------------------------------------- |
