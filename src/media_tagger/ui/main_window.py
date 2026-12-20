@@ -20,6 +20,7 @@ lock again; switching folders or closing lets it go.
 from __future__ import annotations
 
 import itertools
+import logging
 import shlex
 import threading
 from collections import Counter
@@ -51,6 +52,7 @@ from PySide6.QtWidgets import (
 )
 
 from media_tagger import APP_NAME, __version__, desktop
+from media_tagger.core import reset
 from media_tagger.core.crop import CropRule
 from media_tagger.core.defaults import load_default_tagset, save_default_tagset
 from media_tagger.core.media import (
@@ -78,6 +80,7 @@ from media_tagger.ui.folder_lock import FolderLock
 from media_tagger.ui.guide import TaggingGuide
 from media_tagger.ui.library import LibraryPanel
 from media_tagger.ui.preferences import PreferencesDialog
+from media_tagger.ui.reset_dialog import ResetDialog
 from media_tagger.ui.settings import Settings
 from media_tagger.ui.status import StatusBar
 from media_tagger.ui.tag_panel import TagPanel, TagRow
@@ -94,6 +97,8 @@ PANEL_WIDTH = 280
 #: A side panel dragged narrower than this is treated as collapsed when shown again.
 MIN_PANEL_WIDTH = 120
 _PANELS = (("toggle_library", 0), ("toggle_tags", 2))
+
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, eq=False)
@@ -375,6 +380,7 @@ class MainWindow(QMainWindow):
             "update": self._show_updates,
             "add_to_app_menu": self._add_to_app_menu,
             "remove_from_app_menu": self._remove_from_app_menu,
+            "reset": self._reset,
             "about": self._about,
             "escape": self._escape,
         }
@@ -1061,6 +1067,36 @@ class MainWindow(QMainWindow):
             self._status.say(f"Couldn't start {shlex.join(command)}: start {APP_NAME} again")
             return
         self.close()
+
+    def _reset(self) -> None:
+        dialog = ResetDialog(self._theme, self)
+        try:
+            if not dialog.exec():
+                return
+            settings, cache = dialog.settings_box.isChecked(), dialog.cache_box.isChecked()
+        finally:
+            dialog.deleteLater()
+        self._reset_and_restart(settings=settings, cache=cache)
+
+    def _reset_and_restart(self, *, settings: bool, cache: bool) -> None:
+        """Close, forget what was chosen, and start a fresh Media Tagger.
+
+        Closing first stops the background work that writes to the cache and lets the folder
+        lock go.
+        """
+        self.close()
+        try:
+            if settings:
+                self._settings.discard()
+                reset.settings().remove()
+            if cache:
+                reset.cache().remove()
+        except OSError as error:
+            log.warning("the reset left files behind: %s", error)
+        command = desktop.launch_command()
+        started, _ = QProcess.startDetached(command[0], command[1:])
+        if not started:
+            log.warning("couldn't start %s after the reset", shlex.join(command))
 
     def _about(self) -> None:
         QMessageBox.about(

@@ -161,6 +161,7 @@ MENUS: tuple[tuple[str, tuple[Entry, ...]], ...] = (
             Spec("update", "Update Media Tagger…"),
             Spec("add_to_app_menu", "Add Media Tagger to the app menu"),
             Spec("remove_from_app_menu", "Remove Media Tagger from the app menu"),
+            Spec("reset", "Reset Media Tagger…"),
             SEPARATOR,
             Spec("about", "About Media Tagger"),
         ),
