@@ -7,7 +7,7 @@
 # It checks first: main checked out with nothing uncommitted and not behind origin, a version
 # after every release's, gh signed in, make test lint passing. Then it asks, on the terminal;
 # --yes answers yes. The notes list the feat, fix and perf commits since the last release;
-# --notes FILE gives others.
+# --notes FILE gives others, from a file outside the checkout.
 #
 # Usage: scripts/release.sh VERSION [--yes] [--notes FILE]
 set -eu
@@ -26,7 +26,8 @@ usage() {
     say "Releases Media Tagger VERSION, such as 0.2.0, from main: tags it, pushes it and"
     say "publishes it on GitHub."
     say "  --yes         answer yes to the question"
-    say "  --notes FILE  the release's notes, in place of the ones drafted from the commits"
+    say "  --notes FILE  the release's notes, from outside the checkout, in place of the"
+    say "                ones drafted from the commits"
 }
 
 main() {

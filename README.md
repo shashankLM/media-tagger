@@ -290,9 +290,10 @@ A release is a tag `vX.Y.Z` on `main` and a GitHub release carrying `install.sh`
 install takes the newest. `make release` checks that `main` is checked out with nothing
 uncommitted and isn't behind `origin`, that the version comes after every release's, that
 `gh` is signed in and that `make test lint` passes. Then it asks, sets the version in
-`src/media_tagger/__init__.py`, tags the commit, pushes `main` and the tag together and
-publishes the release. The notes list the `feat`, `fix` and `perf` commits since the last
-release; `NOTES=file` gives others.
+`src/media_tagger/__init__.py` and the app's metainfo, tags the commit, pushes `main` and
+the tag together and publishes the release. The notes list the `feat`, `fix` and `perf`
+commits since the last release; `NOTES=file` gives others. Keep that file outside the
+checkout, since the checkout must have nothing uncommitted.
 
 `make install` installs the checkout as it is, changes not yet committed included;
 `REV=HEAD` installs only what is committed, and `VERSION=0.1.0` a release. Help > Update

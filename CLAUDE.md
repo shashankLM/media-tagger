@@ -12,7 +12,8 @@ make lint                       # ruff check + format --check on src, tests, pac
 make bin && bin/media-tagger    # run this checkout
 python main.py                  # the same, with any Python that has PySide6
 make deb                        # dist/*.deb; slow, run it in the background
-make install                    # this checkout as your user install; REV=HEAD, VERSION=0.1.0
+make install                    # this checkout as your user install; REV=HEAD: its commit
+make install VERSION=0.1.0      # a release as your user install
 make release VERSION=0.2.0      # tag main, push it with the tag, publish (needs gh)
 ```
 
@@ -110,8 +111,8 @@ modules that must never import Qt; a new Qt-free module goes on that list.
 - Updates ask GitHub's API, which allows 60 unauthenticated requests an hour: a check asks
   for `releases/latest`, a typed version for `releases/tags/vX`, one request each. Requests
   send only `media-tagger/<version>` as the User-Agent.
-- `update.py` (Qt-free) is behind Help > Update and `--update`, which say only whether
-  there is an update, never which versions exist. A checkout only fast-forwards and refuses
+- `update.py` (Qt-free) is behind Help > Update and `--update`, which say whether there is
+  an update and never list versions. A checkout only fast-forwards and refuses
   to touch local work; the user install moves to the newest release and never back by
   itself, or installs the release the user types; the package and pip copies get the steps
   to follow by hand.
