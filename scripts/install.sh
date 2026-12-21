@@ -221,13 +221,13 @@ release_version() {
 }
 
 # Prints the version of the newest release: GitHub sends releases/latest on to its page, or
-# to the list of releases when there is none.
+# to the list of releases when there is none, through a redirect more for a renamed repository.
 newest_version() {
     if command -v curl >/dev/null 2>&1; then
-        page=$(curl -fsS -o /dev/null -w '%{redirect_url}' "$web/releases/latest") || return 1
+        page=$(curl -fsSL -o /dev/null -w '%{url_effective}' "$web/releases/latest") || return 1
     else
-        page=$(wget -S --max-redirect=0 -O /dev/null "$web/releases/latest" 2>&1 |
-            sed -n 's/^  *[Ll]ocation: *//p' | tr -d '\r' | head -n 1)
+        page=$(wget -S -O /dev/null "$web/releases/latest" 2>&1 |
+            sed -n 's/^  *[Ll]ocation: *//p' | tr -d '\r' | tail -n 1)
     fi
     release_version "${page##*/}"
 }

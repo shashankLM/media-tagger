@@ -35,6 +35,8 @@ class FakeGitHub:
         self.requests: list[Seen] = []
         #: Paths answered with this status and body instead, to act out a refusal.
         self.refusals: dict[str, tuple[int, bytes]] = {}
+        #: A name the repository had before, which GitHub sends on to the one it has now.
+        self.old_name = ""
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self._thread.start()
@@ -80,6 +82,9 @@ class FakeGitHub:
         if path in self.refusals:
             status, body = self.refusals[path]
             return status, {}, body
+        moved = f"/{OWNER}/{self.old_name}/"
+        if self.old_name and path.startswith(moved):
+            return 301, {"Location": f"{self.web}/{path.removeprefix(moved)}"}, b""
         site = f"/{OWNER}/{NAME}"
         tags = {f"v{version}": commit for version, commit in self.releases}
         newest = f"v{self.releases[-1][0]}" if self.releases else ""

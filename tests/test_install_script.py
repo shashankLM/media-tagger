@@ -254,6 +254,31 @@ def test_the_install_command_installs_the_newest_release_even_with_git_at_hand(
     assert (update.install_source() / "pyproject.toml").read_text() == "# 0.10.0\n"
 
 
+@pytest.mark.parametrize("downloader", ["curl", "wget", "busybox"])
+def test_the_newest_release_is_found_through_every_redirect(
+    downloader: str, github: FakeGitHub, tmp_path: Path, isolated_home: Path
+) -> None:
+    """A renamed repository adds a redirect, curl may follow them by itself, and busybox's
+    wget takes few options."""
+    program = shutil.which(downloader)
+    if program is None:
+        pytest.skip(f"{downloader} isn't installed")
+    tools = tmp_path / "bin"
+    if downloader == "busybox":
+        path = _path_without(tools, "curl", "wget")
+        (tools / "wget").symlink_to(program)
+    else:
+        path = _path_without(tools, *({"curl", "wget"} - {downloader}))
+    (isolated_home / ".curlrc").write_text("location\n", encoding="utf-8")
+    github.old_name = "tagger"
+    _venv_with_pip_stand_in()
+    github.release("0.1.0", _app_files("0.1.0"))
+    old_address = github.web.removesuffix(github.web.rsplit("/", 1)[1]) + "tagger"
+    result = _run(PATH=path, MEDIA_TAGGER_REPO=old_address)
+    assert result.returncode == 0, result.stderr
+    assert "Media Tagger 0.1.0 is installed." in result.stdout
+
+
 def test_a_version_named_is_installed_even_an_older_one(github: FakeGitHub) -> None:
     venv = _venv_with_pip_stand_in()
     first = github.release("0.1.0", _app_files("0.1.0"))
