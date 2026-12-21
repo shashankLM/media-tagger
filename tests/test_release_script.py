@@ -40,9 +40,12 @@ sys.exit(f"no stand-in for gh {{args}}")
 """
 
 _MAKEFILE = """\
+release:
+\t@sh scripts/release.sh $(VERSION) --yes
 test:
 \t@touch "$$TESTS_RAN"
 \t@[ -z "$$TESTS_FAIL" ]
+\t@[ -z "$(VERSION)$(NOTES)" ] || { echo "the tests got $(VERSION) $(NOTES)"; exit 1; }
 lint:
 \t@true
 """
@@ -199,6 +202,21 @@ def test_the_first_push_to_an_empty_origin_takes_main_with_it(clone: Clone) -> N
     result = clone.release("0.1.0", "--yes")
     assert result.returncode == 0, result.stderr
     assert clone.on_origin("main") == clone.git("rev-parse", "HEAD")
+
+
+def test_make_release_keeps_its_variables_from_the_tests(clone: Clone) -> None:
+    result = subprocess.run(
+        ["make", "--no-print-directory", "release", "VERSION=0.2.0", "NOTES=unused.md"],
+        cwd=clone.path,
+        env={**os.environ, **clone.env},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+        start_new_session=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert clone.on_origin("v0.2.0")
 
 
 def test_a_new_version_is_committed_and_the_notes_list_what_users_notice(clone: Clone) -> None:

@@ -117,7 +117,8 @@ check() {
         die "the newest release is $newest, and $version doesn't come after it"
     fi
     say "Running make test lint"
-    make test lint || die "make test lint failed"
+    # Without the variables make release was given, which make would hand on to the tests.
+    (unset MAKEFLAGS MFLAGS VERSION REV NOTES && make test lint) || die "make test lint failed"
 }
 
 by_version() { sort -t . -k 1,1n -k 2,2n -k 3,3n; }
