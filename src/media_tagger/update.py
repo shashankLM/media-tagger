@@ -59,9 +59,9 @@ _FETCH_TIMEOUT_S = 300
 _HTTP_TIMEOUT_S = 60
 _SHA = re.compile(r"[0-9a-f]{40}")
 #: A release's version; its tag is "v" and the version.
-_VERSION = re.compile(r"\d+\.\d+\.\d+")
+_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 #: A version as someone types it: 0.2.0 or v0.2.0.
-_TYPED = re.compile(r"[vV]?(\d+\.\d+\.\d+)")
+_TYPED = re.compile(r"[vV]?([0-9]+\.[0-9]+\.[0-9]+)")
 _VERSION_LINE = re.compile(r'^__version__ = "([^"]*)"$', re.MULTILINE)
 _JSON = "application/vnd.github+json"
 _REPAIR = "Run scripts/install.sh again to repair the install."

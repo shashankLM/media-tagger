@@ -113,8 +113,9 @@ def test_the_user_install_is_known_by_its_record(
         {"clone": "/home/someone/.local/share/media-tagger/source", "commit": "a" * 40},
         {"repo": "https://github.com/someone/media-tagger.git", "commit": "a" * 40},
         {"repo": "https://github.com/someone/media-tagger.git", "commit": "a", "version": "1"},
+        {"repo": "https://github.com/someone/media-tagger.git", "commit": "a", "version": "٠.١.٠"},
     ],
-    ids=["clone", "commit of main", "not a version"],
+    ids=["clone", "commit of main", "not a version", "not ASCII digits"],
 )
 def test_an_install_from_before_releases_is_sent_to_the_install_script(
     venv: Path, record: dict[str, str]
@@ -371,7 +372,7 @@ def test_names_that_arent_versions_ask_github_nothing(
     github: FakeGitHub, installed: Installation
 ) -> None:
     github.requests.clear()
-    for typed in ("0.2", "latest", "", "0.2.0.1"):
+    for typed in ("0.2", "latest", "", "0.2.0.1", "۰.۲.۰", "٠.٢.٠"):
         assert update.find_release(installed, typed) is None
     assert github.requests == []
 
