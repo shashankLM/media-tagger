@@ -1,7 +1,7 @@
 #!/bin/sh
 # Install Media Tagger for the user who runs this, without sudo, set up to update itself:
 #
-#   ~/.local/share/media-tagger/source   GitHub's snapshot of main, without git history: the
+#   ~/.local/share/media-tagger/source   the files of a release, as GitHub archives it: the
 #                                        files installed, and this script for --uninstall
 #   ~/.local/share/media-tagger/venv     a Python environment with Media Tagger installed
 #   ~/.local/bin/media-tagger            the command
@@ -11,10 +11,11 @@
 # `media-tagger --update` update it too. --uninstall takes it all away; settings and tags stay.
 #
 # It runs from a clone (scripts/install.sh) or on its own:
-#   curl -fsSL https://raw.githubusercontent.com/shashankLM/media-tagger/main/scripts/install.sh | sh
-# and installs main of MEDIA_TAGGER_REPO, a repository on GitHub: by default the remote of the
-# clone it runs from, else the GitHub repository. MEDIA_TAGGER_PYTHON names the Python to make
-# the venv with. It downloads with curl or wget.
+#   curl -fsSL https://github.com/shashankLM/media-tagger/releases/latest/download/install.sh | sh
+# and installs the newest release of MEDIA_TAGGER_REPO, a repository on GitHub: by default the
+# remote of the clone it runs from, else the GitHub repository. MEDIA_TAGGER_VERSION=0.2.0
+# installs that release instead, older or not. MEDIA_TAGGER_PYTHON names the Python to make the
+# venv with. It downloads with curl or wget.
 #
 # It asks before changing anything, on the terminal even when it comes through a pipe. With no
 # terminal it takes each question's default; --yes answers yes to all of them.
@@ -23,7 +24,6 @@
 set -eu
 
 DEFAULT_REPO=https://github.com/shashankLM/media-tagger.git
-BRANCH=main
 
 case ${XDG_DATA_HOME:-} in
 /*) data_home=$XDG_DATA_HOME ;;
@@ -112,19 +112,31 @@ of them, then run this again."
     *) die "Media Tagger downloads from GitHub, and $repo isn't a web address. Set \
 MEDIA_TAGGER_REPO to the repository's address on GitHub." ;;
     esac
-    if installed=$(installed_commit); then
-        ask "Media Tagger $installed is installed. Update it to the newest $BRANCH?" y ||
+    web=${repo%.git}
+    version=""
+    wanted="the newest Media Tagger"
+    if [ -n "${MEDIA_TAGGER_VERSION:-}" ]; then
+        version=$(release_version "$MEDIA_TAGGER_VERSION") ||
+            die "MEDIA_TAGGER_VERSION=$MEDIA_TAGGER_VERSION isn't a version, such as 0.2.0"
+        wanted="Media Tagger $version"
+    fi
+    if installed=$(installed_version); then
+        ask "Media Tagger $installed is installed. Install $wanted in its place?" y ||
             nothing_changed
     else
-        say "This installs Media Tagger for $(id -un), without sudo:"
+        say "This installs $wanted for $(id -un), without sudo:"
         say "  the app and a Python environment for it, in $app_dir"
         say "  the media-tagger command, in $bin_dir"
         say "  an entry in the app menu, with its icon"
-        say "It comes from $repo as a snapshot of $BRANCH, and updates itself from there."
+        say "It comes from $web, and updates itself from the releases there."
         ask "Install Media Tagger?" y || nothing_changed
     fi
+    if [ -z "$version" ]; then
+        version=$(newest_version) || die "couldn't find the newest release at $web/releases"
+    fi
+    fetch_release
     make_venv
-    get_archive
+    install_release
     link_command
     "$program" --install-desktop
     report
@@ -154,20 +166,42 @@ recorded() {
         "$record" "$1" 2>/dev/null
 }
 
-# Prints the commit installed, as the record has it.
-installed_commit() {
-    commit=$(recorded commit) || return 1
-    printf '%.7s\n' "$commit"
+# Prints the version installed, as the record has it.
+installed_version() {
+    recorded version
 }
 
-# Downloads GitHub's archive of main and hands it to the updater in it, which installs it into
-# the venv and keeps its files in $source_dir, in place of whatever was there.
-get_archive() {
-    url=${repo%.git}/archive/refs/heads/$BRANCH.zip
-    say "Getting $BRANCH from $url"
+# Prints the version $1 names, as a version (0.2.0) or a release's tag (v0.2.0), if it is one.
+release_version() {
+    number=${1#v}
+    printf '%s\n' "$number" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' || return 1
+    say "$number"
+}
+
+# Prints the version of the newest release: GitHub sends releases/latest on to its page, or
+# to the list of releases when there is none.
+newest_version() {
+    if command -v curl >/dev/null 2>&1; then
+        page=$(curl -fsS -o /dev/null -w '%{redirect_url}' "$web/releases/latest") || return 1
+    else
+        page=$(wget -S --max-redirect=0 -O /dev/null "$web/releases/latest" 2>&1 |
+            sed -n 's/^  *[Ll]ocation: *//p' | tr -d '\r' | head -n 1)
+    fi
+    release_version "${page##*/}"
+}
+
+# Downloads GitHub's archive of release $version into $work.
+fetch_release() {
+    url=$web/archive/refs/tags/v$version.zip
+    say "Getting Media Tagger $version from $url"
     work=$(mktemp -d)
     trap 'rm -rf -- "$work"' EXIT
     download "$url" "$work/source.zip" || die "couldn't download $url"
+}
+
+# Hands the archive to the updater in it, which installs it into the venv and keeps its files
+# in $source_dir, in place of whatever was there.
+install_release() {
     "$venv/bin/python" -I -m zipfile -e "$work/source.zip" "$work/files" ||
         die "$url isn't a zip archive"
     set -- "$work"/files/*/
@@ -252,7 +286,7 @@ link_command() {
 
 report() {
     say ""
-    say "Media Tagger $(installed_commit) is installed."
+    say "Media Tagger $(installed_version) is installed."
     say "Start it from the app menu, or with: media-tagger"
     case ":$PATH:" in
     *":$bin_dir:"*) ;;

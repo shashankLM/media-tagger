@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -104,9 +105,7 @@ def test_from_a_clone_made_over_ssh_it_downloads_from_github_over_https(tmp_path
     ssh = "git@github.com:someone/media-tagger.git"
     subprocess.run(["git", "-C", str(clone), "remote", "add", "origin", ssh], check=True)
     result = _answer_no(clone / "scripts" / "install.sh")
-    assert (
-        "It comes from https://github.com/someone/media-tagger.git as a snapshot" in result.stdout
-    )
+    assert "It comes from https://github.com/someone/media-tagger, and updates" in result.stdout
     assert "Nothing was changed." in result.stdout
 
 
@@ -181,13 +180,17 @@ def _path_without(folder: Path, *missing: str) -> str:
 
 
 def _app_files(version: str) -> dict[str, str | bytes]:
-    """The files of a commit of Media Tagger: this checkout's package and install script."""
+    """The files of a release of Media Tagger: this checkout's package and install script,
+    saying they are ``version``."""
     package = ROOT / "src" / "media_tagger"
     files: dict[str, str | bytes] = {
         f"src/media_tagger/{path.relative_to(package).as_posix()}": path.read_bytes()
         for path in package.rglob("*")
         if path.is_file() and "__pycache__" not in path.parts
     }
+    init = (package / "__init__.py").read_text(encoding="utf-8")
+    init = re.sub(r'^__version__ = ".*"$', f'__version__ = "{version}"', init, flags=re.MULTILINE)
+    files["src/media_tagger/__init__.py"] = init
     return {**files, "scripts/install.sh": SCRIPT.read_bytes(), "pyproject.toml": f"# {version}\n"}
 
 
@@ -216,8 +219,12 @@ def _venv_with_pip_stand_in() -> Path:
     return venv
 
 
+def _installed(version: str, commit: str, github: FakeGitHub) -> Installation:
+    return Installation(Method.USER_INSTALL, installed=commit, repo=github.repo, version=version)
+
+
 @pytest.mark.parametrize("downloader", ["curl", "wget"])
-def test_the_install_command_takes_a_snapshot_of_main_even_with_git_at_hand(
+def test_the_install_command_installs_the_newest_release_even_with_git_at_hand(
     downloader: str, github: FakeGitHub, tmp_path: Path
 ) -> None:
     if shutil.which(downloader) is None:
@@ -225,43 +232,73 @@ def test_the_install_command_takes_a_snapshot_of_main_even_with_git_at_hand(
     path = _path_without(tmp_path / "bin", *({"curl", "wget"} - {downloader}))
     assert shutil.which("git", path=path) is not None
     venv = _venv_with_pip_stand_in()
-    first = github.publish("first", _app_files("first"))
+    first = github.release("0.1.0", _app_files("0.1.0"))
     result = _run(piped=True, PATH=path, MEDIA_TAGGER_REPO=github.repo)
     assert result.returncode == 0, result.stderr
-    assert f"It comes from {github.repo} as a snapshot of main" in result.stdout
-    assert f"Getting main from {github.web}/archive/refs/heads/main.zip" in result.stdout
-    assert f"Media Tagger {first[:7]} is installed." in result.stdout
-    assert update.read_record(venv) == Installation(
-        Method.USER_INSTALL, installed=first, repo=github.repo
-    )
+    assert "This installs the newest Media Tagger for" in result.stdout
+    assert f"It comes from {github.web}, and updates itself from the releases" in result.stdout
+    url = f"{github.web}/archive/refs/tags/v0.1.0.zip"
+    assert f"Getting Media Tagger 0.1.0 from {url}" in result.stdout
+    assert "Media Tagger 0.1.0 is installed." in result.stdout
+    assert update.read_record(venv) == _installed("0.1.0", first, github)
     assert os.access(update.install_source() / "scripts" / "install.sh", os.X_OK)
     assert not (update.install_source() / ".git").exists()
 
-    second = github.publish("second", _app_files("second"))
+    github.release("0.2.0", _app_files("0.2.0"))
+    third = github.release("0.10.0", _app_files("0.10.0"))
     result = _run(piped=True, PATH=path)
     assert result.returncode == 0, result.stderr
-    assert f"Media Tagger {second[:7]} is installed." in result.stdout
-    assert update.read_record(venv) == Installation(
-        Method.USER_INSTALL, installed=second, repo=github.repo
-    )
-    assert json.loads((venv / "pip-installs.json").read_text()) == ["# first\n", "# second\n"]
-    assert (update.install_source() / "pyproject.toml").read_text() == "# second\n"
+    assert "Media Tagger 0.10.0 is installed." in result.stdout
+    assert update.read_record(venv) == _installed("0.10.0", third, github)
+    assert json.loads((venv / "pip-installs.json").read_text()) == ["# 0.1.0\n", "# 0.10.0\n"]
+    assert (update.install_source() / "pyproject.toml").read_text() == "# 0.10.0\n"
 
 
-def test_running_it_again_turns_a_clone_install_into_a_snapshot(github: FakeGitHub) -> None:
+def test_a_version_named_is_installed_even_an_older_one(github: FakeGitHub) -> None:
+    venv = _venv_with_pip_stand_in()
+    first = github.release("0.1.0", _app_files("0.1.0"))
+    github.release("0.2.0", _app_files("0.2.0"))
+    result = _run(piped=True, MEDIA_TAGGER_REPO=github.repo, MEDIA_TAGGER_VERSION="v0.1.0")
+    assert result.returncode == 0, result.stderr
+    assert "This installs Media Tagger 0.1.0 for" in result.stdout
+    assert "Media Tagger 0.1.0 is installed." in result.stdout
+    assert update.read_record(venv) == _installed("0.1.0", first, github)
+    assert not [seen for seen in github.requests if seen.path.endswith("/releases/latest")]
+
+
+@pytest.mark.parametrize(
+    ("setting", "reason"),
+    [
+        ({"MEDIA_TAGGER_VERSION": "latest"}, "MEDIA_TAGGER_VERSION=latest isn't a version"),
+        ({"MEDIA_TAGGER_VERSION": "0.9.0"}, "couldn't download http://.*/v0\\.9\\.0\\.zip"),
+        ({}, "couldn't find the newest release at http://"),
+    ],
+    ids=["not a version", "no such release", "no release at all"],
+)
+def test_what_cant_be_installed_changes_nothing(
+    github: FakeGitHub, setting: dict[str, str], reason: str
+) -> None:
+    if "MEDIA_TAGGER_VERSION" in setting:
+        github.release("0.1.0", _app_files("0.1.0"))
+    result = _run(piped=True, MEDIA_TAGGER_REPO=github.repo, **setting)
+    assert result.returncode == 1
+    assert re.search(reason, result.stderr), result.stderr
+    assert not update.install_source().parent.exists()
+
+
+def test_running_it_again_puts_a_release_in_place_of_an_install_from_before_releases(
+    github: FakeGitHub,
+) -> None:
     venv = _venv_with_pip_stand_in()
     clone = update.install_source()
     (clone / ".git").mkdir(parents=True)
     record = {"clone": str(clone), "commit": "a" * 40}
     (venv / update.RECORD_NAME).write_text(json.dumps(record), encoding="utf-8")
-    first = github.publish("first", _app_files("first"))
+    first = github.release("0.1.0", _app_files("0.1.0"))
     result = _run(piped=True, MEDIA_TAGGER_REPO=github.repo)
     assert result.returncode == 0, result.stderr
-    assert "This installs Media Tagger" not in result.stdout
-    assert f"Media Tagger {first[:7]} is installed." in result.stdout
-    assert update.read_record(venv) == Installation(
-        Method.USER_INSTALL, installed=first, repo=github.repo
-    )
+    assert "Media Tagger 0.1.0 is installed." in result.stdout
+    assert update.read_record(venv) == _installed("0.1.0", first, github)
     assert not (clone / ".git").exists()
 
 
@@ -269,20 +306,18 @@ def test_the_installed_script_updates_from_its_record_in_a_home_kept_in_git(
     github: FakeGitHub, isolated_home: Path
 ) -> None:
     venv = _venv_with_pip_stand_in()
-    github.publish("first", _app_files("first"))
+    github.release("0.1.0", _app_files("0.1.0"))
     assert _run(piped=True, MEDIA_TAGGER_REPO=github.repo).returncode == 0
     subprocess.run(["git", "init", "--quiet", str(isolated_home)], check=True)
     dotfiles = "http://127.0.0.1:9/someone/dotfiles.git"
     subprocess.run(
         ["git", "-C", str(isolated_home), "remote", "add", "origin", dotfiles], check=True
     )
-    second = github.publish("second", _app_files("second"))
+    second = github.release("0.2.0", _app_files("0.2.0"))
     result = _run(script=update.install_source() / "scripts" / "install.sh")
     assert result.returncode == 0, result.stderr
-    assert f"Media Tagger {second[:7]} is installed." in result.stdout
-    assert update.read_record(venv) == Installation(
-        Method.USER_INSTALL, installed=second, repo=github.repo
-    )
+    assert "Media Tagger 0.2.0 is installed." in result.stdout
+    assert update.read_record(venv) == _installed("0.2.0", second, github)
 
 
 def test_without_curl_or_wget_it_says_what_it_needs(tmp_path: Path) -> None:

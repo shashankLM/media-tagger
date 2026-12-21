@@ -32,7 +32,8 @@ def _parser() -> argparse.ArgumentParser:
     commands.add_argument(
         "--update",
         action="store_true",
-        help="update this installation from the main branch it came from",
+        help="update this installation: the user install to the newest release, a checkout "
+        "to the newest main",
     )
     return parser
 
