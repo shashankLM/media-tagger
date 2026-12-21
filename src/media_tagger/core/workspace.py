@@ -105,12 +105,16 @@ class Workspace:
         *,
         read_only: bool = False,
         folder: Path | None = None,
+        newer: bool = False,
     ) -> None:
         self.root = root
         #: The folder opened: ``root``, or a folder inside it that uses its tags.
         self.folder = root if folder is None else folder
-        #: Refuse every write: another window is editing these tags from its own copy.
-        self.read_only = read_only
+        #: A newer Media Tagger wrote the tag log, in a format this one may misread.
+        self.newer = newer
+        #: Refuse every write: another window is editing these tags from its own copy, or a
+        #: newer Media Tagger wrote them.
+        self.read_only = read_only or newer
         self.items: tuple[MediaItem, ...] = tuple(items)
         self.tagset = tagset
         self.skipped_lines = skipped_lines
@@ -143,7 +147,8 @@ class Workspace:
 
         Raises ``TagSetError`` when the tag set file exists but is unreadable:
         guessing would mean silently tagging against the wrong set. A ``read_only``
-        workspace raises ``ReadOnlyError`` on any write.
+        workspace raises ``ReadOnlyError`` on any write, and so does one whose log a newer
+        Media Tagger wrote.
         """
         folder = folder.resolve()
         root = folder if root is None else root.resolve()
@@ -166,6 +171,7 @@ class Workspace:
             folded.skipped,
             read_only=read_only,
             folder=folder,
+            newer=folded.newer,
         )
 
     @property

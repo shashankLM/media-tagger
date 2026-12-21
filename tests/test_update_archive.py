@@ -1,4 +1,4 @@
-"""Updating the user install, a snapshot of main, against a stand-in for GitHub on localhost.
+"""Updating the user install, a release, against a stand-in for GitHub on localhost.
 
 The stand-in serves GitHub's API the way GitHub Enterprise does, under /api/v3, so the updater
 talks to it as it would to github.com and nothing here needs the network. pip is stood in for,
@@ -23,11 +23,22 @@ import pytest
 from fake_github import API, NAME, OWNER, FakeGitHub
 
 from media_tagger import APP_ID, __version__, app, update
-from media_tagger.update import Commit, Installation, Method, Status, UpdateError
+from media_tagger.update import Installation, Method, Status, UpdateError
 
 ROOT = Path(__file__).resolve().parents[1]
-FIRST = {"pyproject.toml": "[project]\n", "scripts/install.sh": "#!/bin/sh\n"}
-SECOND = {"pyproject.toml": "[project]\nversion = 2\n"}
+
+
+def _release(version: str) -> dict[str, str]:
+    """The files of a release: enough of Media Tagger for the install to tell its version."""
+    return {
+        "pyproject.toml": "[project]\n",
+        "scripts/install.sh": "#!/bin/sh\n",
+        "src/media_tagger/__init__.py": f'__version__ = "{version}"\n',
+    }
+
+
+FIRST = _release("0.1.0")
+SECOND = _release("0.2.0")
 
 
 @pytest.fixture
@@ -41,8 +52,8 @@ def github() -> Iterator[FakeGitHub]:
 def installed(
     github: FakeGitHub, tmp_path: Path, venv: Path, pip: list[dict[str, str]]
 ) -> Installation:
-    """The user install, of the first commit on main."""
-    first = github.publish("first", FIRST)
+    """The user install, of the first release."""
+    first = github.release("0.1.0", FIRST)
     update.install_archive(github.save_archive(first, tmp_path / "first.zip"), github.repo)
     installation = update.read_record(venv)
     assert installation is not None
@@ -64,18 +75,20 @@ def _files(folder: Path) -> dict[str, str]:
 
 
 @pytest.mark.usefixtures("in_site_packages")
-def test_the_install_keeps_the_commits_files_and_records_where_updates_come_from(
+def test_the_install_keeps_the_releases_files_and_records_where_updates_come_from(
     github: FakeGitHub, tmp_path: Path, venv: Path, pip: list[dict[str, str]]
 ) -> None:
-    first = github.publish("first", FIRST)
+    first = github.release("0.1.0", FIRST)
     archive = github.save_archive(first, tmp_path / "first.zip")
-    assert update.install_archive(archive, github.repo) == first
+    assert update.install_archive(archive, github.repo) == "0.1.0"
     assert pip == [FIRST]
     source = update.install_source()
     assert _files(source) == FIRST
     assert (source / "scripts/install.sh").stat().st_mode & stat.S_IXUSR
     assert not (source / "pyproject.toml").stat().st_mode & stat.S_IXUSR
-    assert update.detect() == Installation(Method.USER_INSTALL, installed=first, repo=github.repo)
+    assert update.detect() == Installation(
+        Method.USER_INSTALL, installed=first, repo=github.repo, version="0.1.0"
+    )
 
 
 @pytest.mark.usefixtures("in_site_packages")
@@ -84,7 +97,7 @@ def test_the_user_install_is_known_by_its_record(
 ) -> None:
     assert update.detect() == Installation(Method.OTHER)
     repo = "https://github.com/someone/media-tagger.git"
-    recorded = Installation(Method.USER_INSTALL, installed="abc1234", repo=repo)
+    recorded = Installation(Method.USER_INSTALL, installed="abc1234", repo=repo, version="0.1.0")
     update.write_record(venv, recorded)
     assert update.detect() == recorded
     (venv / update.RECORD_NAME).write_text("{not json", encoding="utf-8")
@@ -94,14 +107,132 @@ def test_the_user_install_is_known_by_its_record(
 
 
 @pytest.mark.usefixtures("in_site_packages")
-def test_an_install_that_came_as_a_git_clone_is_sent_to_the_install_script(venv: Path) -> None:
-    record = {"clone": str(update.install_source()), "commit": "a" * 40}
+@pytest.mark.parametrize(
+    "record",
+    [
+        {"clone": "/home/someone/.local/share/media-tagger/source", "commit": "a" * 40},
+        {"repo": "https://github.com/someone/media-tagger.git", "commit": "a", "version": "1"},
+        {"repo": "https://github.com/someone/media-tagger.git", "commit": "a", "version": "٠.١.٠"},
+    ],
+    ids=["clone gone", "not a version", "not ASCII digits"],
+)
+def test_a_record_that_doesnt_say_enough_sends_the_user_to_the_install_script(
+    venv: Path, record: dict[str, str]
+) -> None:
     (venv / update.RECORD_NAME).write_text(json.dumps(record), encoding="utf-8")
     installation = update.detect()
     assert installation == Installation(Method.USER_INSTALL)
-    repair = r"doesn't say which repository .*\. Run scripts/install\.sh again to repair"
+    repair = r"doesn't say which release .*\. Run scripts/install\.sh again to repair"
     with pytest.raises(UpdateError, match=repair):
         update.check(installation)
+
+
+@pytest.mark.usefixtures("in_site_packages")
+def test_a_record_whose_local_mark_is_no_yes_or_no_reads_as_unrecorded(venv: Path) -> None:
+    repo = "https://github.com/someone/media-tagger.git"
+    record = {"repo": repo, "version": "0.1.0", "commit": "a" * 40, "local": False}
+    (venv / update.RECORD_NAME).write_text(json.dumps(record), encoding="utf-8")
+    assert update.detect() == Installation(
+        Method.USER_INSTALL, installed="a" * 40, repo=repo, version="0.1.0"
+    )
+    (venv / update.RECORD_NAME).write_text(json.dumps({**record, "local": "yes"}))
+    assert update.detect() == Installation(Method.USER_INSTALL)
+
+
+def test_credentials_in_the_recorded_repository_stay_out_of_its_addresses(
+    github: FakeGitHub, installed: Installation
+) -> None:
+    github.release("0.2.0", SECOND)
+    with_token = replace(installed, repo=github.repo.replace("http://", "http://me:ghp_secret@"))
+    status = update.check(with_token)
+    assert (status.target, status.available) == ("0.2.0", True)
+
+
+def _clone(path: Path, origin: str, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Make ``path`` a clone of the first release that came from ``origin``; returns HEAD."""
+    for role in ("AUTHOR", "COMMITTER"):
+        monkeypatch.setenv(f"GIT_{role}_NAME", "Tester")
+        monkeypatch.setenv(f"GIT_{role}_EMAIL", "tester@example.com")
+    for name, content in FIRST.items():
+        (path / name).parent.mkdir(parents=True, exist_ok=True)
+        (path / name).write_text(content, encoding="utf-8")
+    for args in (["init", "--quiet"], ["add", "--all"], ["commit", "--quiet", "-m", "0.1.0"]):
+        subprocess.run(["git", "-C", str(path), *args], check=True)
+    subprocess.run(["git", "-C", str(path), "remote", "add", "origin", origin], check=True)
+    head = ["git", "-C", str(path), "rev-parse", "HEAD"]
+    return subprocess.run(head, capture_output=True, text=True, check=True).stdout.strip()
+
+
+@pytest.mark.usefixtures("in_site_packages")
+def test_an_install_from_before_releases_reads_as_the_version_running_it(
+    github: FakeGitHub, tmp_path: Path, venv: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its updater installed the newest main, then restarted into this version."""
+    github.release(__version__, _release(__version__))
+    record = {"repo": github.repo, "commit": "a" * 40}
+    (venv / update.RECORD_NAME).write_text(json.dumps(record), encoding="utf-8")
+    from_archive = update.detect()
+    assert from_archive == Installation(
+        Method.USER_INSTALL, installed="a" * 40, repo=github.repo, version=__version__
+    )
+    assert update.summary(update.check(from_archive)) == "Media Tagger is up to date."
+
+
+@pytest.mark.usefixtures("in_site_packages")
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "git@github.com:someone/media-tagger.git",
+        "ssh://git@github.com/someone/media-tagger.git",
+        "https://me:ghp_secret@github.com/someone/media-tagger.git",
+    ],
+    ids=["scp", "ssh", "credentials"],
+)
+def test_a_clone_install_from_before_releases_takes_the_clones_origin(
+    tmp_path: Path, venv: Path, monkeypatch: pytest.MonkeyPatch, origin: str
+) -> None:
+    clone = tmp_path / "source"
+    _clone(clone, origin, monkeypatch)
+    record = {"clone": str(clone), "commit": "b" * 40}
+    (venv / update.RECORD_NAME).write_text(json.dumps(record), encoding="utf-8")
+    repo = "https://github.com/someone/media-tagger.git"
+    assert update.detect() == Installation(
+        Method.USER_INSTALL, installed="b" * 40, repo=repo, version=__version__
+    )
+
+
+def test_an_install_script_from_before_releases_hands_its_clone_over(
+    venv: Path,
+    pip: list[dict[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """It moves its clone to the newest main, then hands over ``install CLONE``."""
+    source = update.install_source()
+    head = _clone(source, "https://me:ghp_secret@github.com/someone/media-tagger.git", monkeypatch)
+    assert update.main(["install", str(source)]) == 0
+    assert capsys.readouterr().out == "Installed Media Tagger 0.1.0\n"
+    repo = "https://github.com/someone/media-tagger.git"
+    assert update.read_record(venv) == Installation(
+        Method.USER_INSTALL, installed=head, repo=repo, version="0.1.0"
+    )
+    assert pip == [FIRST] and _files(source) == FIRST
+
+
+def test_a_clone_from_an_address_downloads_cant_use_isnt_installed(
+    tmp_path: Path,
+    venv: Path,
+    pip: list[dict[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    clone = tmp_path / "clone"
+    _clone(clone, "git@github-work:someone/media-tagger.git", monkeypatch)
+    assert update.main(["install", str(clone)]) == 1
+    assert "came from git@github-work:someone/media-tagger.git, which isn't a web address" in (
+        capsys.readouterr().err
+    )
+    assert pip == [] and update.read_record(venv) is None
 
 
 def _without_comment(archive: Path) -> None:
@@ -144,6 +275,17 @@ def test_an_archive_unlike_githubs_is_refused_before_anything_changes(
     assert not update.install_source().exists()
 
 
+def test_an_archive_that_doesnt_say_its_version_is_refused(
+    github: FakeGitHub, tmp_path: Path, venv: Path, pip: list[dict[str, str]]
+) -> None:
+    files = {**FIRST, "src/media_tagger/__init__.py": '__version__ = "main"\n'}
+    archive = github.save_archive(github.publish("unversioned", files), tmp_path / "main.zip")
+    with pytest.raises(UpdateError, match=r"main\.zip doesn't say which version"):
+        update.install_archive(archive, github.repo)
+    assert pip == []
+    assert update.read_record(venv) is None
+
+
 def test_a_failed_pip_install_keeps_what_was_installed(
     github: FakeGitHub,
     installed: Installation,
@@ -155,7 +297,7 @@ def test_a_failed_pip_install_keeps_what_was_installed(
         raise UpdateError("pip refused")
 
     monkeypatch.setattr(update, "_pip_install", refuse)
-    second = github.publish("second", SECOND)
+    second = github.release("0.2.0", SECOND)
     with pytest.raises(UpdateError, match="pip refused"):
         update.install_archive(github.save_archive(second, tmp_path / "second.zip"), github.repo)
     assert update.read_record(venv) == installed
@@ -232,61 +374,127 @@ def test_a_failed_pip_install_says_why_and_records_nothing(
     assert not update.install_source().exists()
 
 
-def test_check_lists_what_main_has_that_the_install_lacks_newest_first(
+def test_check_offers_the_newest_release_by_its_numbers(
     github: FakeGitHub, installed: Installation
 ) -> None:
-    github.publish("second", SECOND)
-    third = github.publish("third", SECOND)
-    status = update.check(installed)
-    assert status.remote == github.web
-    assert (status.current, status.latest) == (installed.installed, third)
-    assert [commit.subject for commit in status.commits] == ["third", "second"]
-    assert status.commits[0] == Commit(third[:7], "third")
-    assert status.blocker == ""
+    github.release("0.10.0", _release("0.10.0"))
+    status = update.check(replace(installed, version="0.9.0"))
+    assert (status.current, status.target) == ("0.9.0", "0.10.0")
+    assert status.available and status.blocker == ""
 
 
-def test_an_install_of_the_newest_main_costs_github_one_question(
+def test_an_install_of_the_newest_release_costs_github_one_question(
     github: FakeGitHub, installed: Installation
 ) -> None:
     github.requests.clear()
     status = update.check(installed)
-    assert status.up_to_date
-    assert status.latest == installed.installed
+    assert (status.target, status.available) == ("0.1.0", False)
     assert [(seen.path, seen.accept) for seen in github.requests] == [
-        (f"{API}/commits/main", "application/vnd.github.sha")
+        (f"{API}/releases/latest", "application/vnd.github+json")
     ]
 
 
-def test_apply_downloads_the_newest_main_and_installs_it(
+def test_a_newest_release_older_than_the_install_is_no_update(
+    github: FakeGitHub, installed: Installation
+) -> None:
+    status = update.check(replace(installed, version="0.10.0"))
+    assert (status.current, status.target, status.available) == ("0.10.0", "0.1.0", False)
+
+
+def test_apply_downloads_the_newest_release_and_installs_it(
     github: FakeGitHub, installed: Installation, venv: Path, pip: list[dict[str, str]]
 ) -> None:
-    second = github.publish("second", SECOND)
-    assert update.apply(update.check(installed)) == second
+    second = github.release("0.2.0", SECOND)
+    assert update.apply(update.check(installed)) == "0.2.0"
     assert pip[-1] == SECOND
     assert _files(update.install_source()) == SECOND
     assert not update.install_source().with_name("source.old").exists()
     after = update.read_record(venv)
-    assert after == replace(installed, installed=second)
-    assert update.check(after).up_to_date
+    assert after == replace(installed, installed=second, version="0.2.0")
+    assert not update.check(after).available
     paths = [seen.path for seen in github.requests]
-    assert f"/{OWNER}/{NAME}/archive/{second}.zip" in paths
-    assert f"/codeload/{second}.zip" in paths
+    assert f"/{OWNER}/{NAME}/archive/refs/tags/v0.2.0.zip" in paths
+    assert "/codeload/refs/tags/v0.2.0.zip" in paths
+
+
+def test_a_release_whose_files_say_another_version_is_refused(
+    github: FakeGitHub, installed: Installation, venv: Path, pip: list[dict[str, str]]
+) -> None:
+    github.release("0.2.0", _release("0.1.9"))
+    with pytest.raises(UpdateError, match=r"archive of Media Tagger 0\.2\.0 holds 0\.1\.9"):
+        update.apply(update.check(installed))
+    assert pip == [FIRST]
+    assert update.read_record(venv) == installed
+
+
+def test_a_repository_without_releases_says_so(github: FakeGitHub, installed: Installation) -> None:
+    github.releases.clear()
+    with pytest.raises(UpdateError, match=f"GitHub has no release of {OWNER}/{NAME}"):
+        update.check(installed)
+
+
+def test_a_newest_release_that_isnt_a_version_is_refused(
+    github: FakeGitHub, installed: Installation
+) -> None:
+    github.refusals[f"{API}/releases/latest"] = (200, json.dumps({"tag_name": "nightly"}).encode())
+    with pytest.raises(UpdateError, match="release “nightly” isn't a version of Media Tagger"):
+        update.check(installed)
+    github.refusals[f"{API}/releases/latest"] = (200, b"<html>Unicorn!</html>")
+    with pytest.raises(UpdateError, match="Couldn't read GitHub's description of a release"):
+        update.check(installed)
+
+
+def test_a_release_named_is_found_by_asking_github_about_it_alone(
+    github: FakeGitHub, installed: Installation
+) -> None:
+    github.release("0.2.0", SECOND)
+    github.release("0.3.0", _release("0.3.0"))
+    github.requests.clear()
+    found = update.find_release(installed, " v0.2.0 ")
+    assert found == Status(installed, "0.1.0", "0.2.0", available=True)
+    assert [seen.path for seen in github.requests] == [f"{API}/releases/tags/v0.2.0"]
+
+
+@pytest.mark.parametrize("typed", ["0.4.0", "0.2", "latest", "", "v", "0.2.0-beta", "00.2.0"])
+def test_a_name_that_isnt_exactly_a_release_finds_nothing(
+    github: FakeGitHub, installed: Installation, typed: str
+) -> None:
+    github.release("0.2.0", SECOND)
+    assert update.find_release(installed, typed) is None
+
+
+def test_names_that_arent_versions_ask_github_nothing(
+    github: FakeGitHub, installed: Installation
+) -> None:
+    github.requests.clear()
+    for typed in ("0.2", "latest", "", "0.2.0.1", "۰.۲.۰", "٠.٢.٠"):
+        assert update.find_release(installed, typed) is None
+    assert github.requests == []
+
+
+def test_a_release_named_is_installed_even_an_older_one_or_the_one_installed(
+    github: FakeGitHub, installed: Installation, venv: Path, pip: list[dict[str, str]]
+) -> None:
+    second = github.release("0.2.0", SECOND)
+    assert update.apply(update.check(installed)) == "0.2.0"
+    newer = update.read_record(venv)
+    assert newer == replace(installed, installed=second, version="0.2.0")
+    older = update.find_release(newer, "0.1.0")
+    assert older is not None
+    assert update.apply(older) == "0.1.0"
+    assert update.read_record(venv) == installed
+    again = update.find_release(installed, "0.1.0")
+    assert again == Status(installed, "0.1.0", "0.1.0", available=True)
+    assert update.apply(again) == "0.1.0"
+    assert pip == [FIRST, SECOND, FIRST, FIRST]
 
 
 def test_github_hears_only_the_name_and_version_of_the_app(
     github: FakeGitHub, installed: Installation
 ) -> None:
-    github.publish("second", SECOND)
+    github.release("0.2.0", SECOND)
     update.apply(update.check(installed))
     assert {seen.agent for seen in github.requests} == {f"media-tagger/{__version__}"}
-
-
-def test_a_commit_github_cant_compare_lists_the_newest_main_alone(
-    github: FakeGitHub, installed: Installation
-) -> None:
-    second = github.publish("second", SECOND)
-    dropped = replace(installed, installed="0" * 40)
-    assert update.check(dropped).commits == (Commit(second[:7], "second"),)
 
 
 def test_github_refusing_says_why(github: FakeGitHub, installed: Installation) -> None:
@@ -294,12 +502,12 @@ def test_github_refusing_says_why(github: FakeGitHub, installed: Installation) -
         "message": "API rate limit exceeded for 127.0.0.1. (But here's the good news: "
         "Authenticated requests get a higher rate limit.)",
     }
-    github.refusals[f"{API}/commits/main"] = (403, json.dumps(limit).encode())
+    github.refusals[f"{API}/releases/latest"] = (403, json.dumps(limit).encode())
     with pytest.raises(
         UpdateError, match=r"answered 403: API rate limit exceeded for 127\.0\.0\.1$"
     ):
         update.check(installed)
-    github.refusals[f"{API}/commits/main"] = (500, b"<html>Oops</html>")
+    github.refusals[f"{API}/releases/latest"] = (500, b"<html>Oops</html>")
     with pytest.raises(UpdateError, match=r"answered 500: Internal Server Error$"):
         update.check(installed)
 
@@ -317,8 +525,16 @@ def test_a_repository_without_a_web_address_cant_update_without_git(
         update.check(replace(installed, repo="git@github.com:someone/media-tagger.git"))
 
 
+@pytest.mark.parametrize(
+    ("repo", "host"),
+    [
+        ("https://github.com/someone/media-tagger.git", "github.com"),
+        ("https://me:ghp_secret@GitHub.com/someone/media-tagger.git", "GitHub.com"),
+    ],
+    ids=["plain", "credentials"],
+)
 def test_github_com_is_asked_on_its_api_host_and_downloaded_from_its_site(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, repo: str, host: str
 ) -> None:
     asked: list[str] = []
 
@@ -327,15 +543,14 @@ def test_github_com_is_asked_on_its_api_host_and_downloaded_from_its_site(
         raise urllib.error.URLError("offline")
 
     monkeypatch.setattr(urllib.request, "urlopen", offline)
-    repo, commit = "https://github.com/someone/media-tagger.git", "1" * 40
-    installation = Installation(Method.USER_INSTALL, installed="0" * 40, repo=repo)
+    installation = Installation(Method.USER_INSTALL, installed="0" * 40, repo=repo, version="0.1.0")
     with pytest.raises(UpdateError, match=r"Couldn't reach api\.github\.com: offline"):
         update.check(installation)
-    with pytest.raises(UpdateError, match=r"Couldn't reach github\.com: offline"):
-        update.apply(Status(installation, repo, "0" * 40, commit, (Commit(commit[:7], "new"),)))
+    with pytest.raises(UpdateError, match=rf"Couldn't reach {host}: offline"):
+        update.apply(Status(installation, "0.1.0", "0.2.0", available=True))
     assert asked == [
-        "https://api.github.com/repos/someone/media-tagger/commits/main",
-        f"https://github.com/someone/media-tagger/archive/{commit}.zip",
+        "https://api.github.com/repos/someone/media-tagger/releases/latest",
+        f"https://{host}/someone/media-tagger/archive/refs/tags/v0.2.0.zip",
     ]
 
 
@@ -346,16 +561,81 @@ def test_the_install_archive_command_reports_what_it_installed(
     pip: list[dict[str, str]],
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    first = github.publish("first", FIRST)
+    first = github.release("0.1.0", FIRST)
     archive = github.save_archive(first, tmp_path / "first.zip")
     assert update.main(["install-archive", str(archive), github.repo]) == 0
-    assert capsys.readouterr().out == f"Installed Media Tagger {first[:7]} from {github.repo}\n"
+    assert capsys.readouterr().out == f"Installed Media Tagger 0.1.0 from {github.repo}\n"
     assert update.main(["install-archive", str(tmp_path / "missing.zip"), github.repo]) == 1
     assert "Couldn't unpack missing.zip" in capsys.readouterr().err
 
 
+def test_a_local_build_is_recorded_so_and_the_newest_release_replaces_it(
+    github: FakeGitHub,
+    tmp_path: Path,
+    venv: Path,
+    pip: list[dict[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    release = github.release("0.1.0", FIRST)
+    archive = github.save_archive(github.publish("work", FIRST), tmp_path / "local.zip")
+    _without_comment(archive)
+    commit = "d" * 40
+    assert update.install_archive(archive, github.repo, local=commit) == "0.1.0"
+    local = update.read_record(venv)
+    assert local == Installation(
+        Method.USER_INSTALL, installed=commit, repo=github.repo, version="0.1.0", local=True
+    )
+    status = update.check(local)
+    assert (status.target, status.available) == ("0.1.0", True)
+    assert update.summary(status) == "This is a local build."
+    monkeypatch.setattr(update, "detect", lambda: local)
+    assert app.main(["--update"]) == 0
+    assert capsys.readouterr().out == (
+        "Checking for updates…\n"
+        "This is a local build.\n"
+        "Updated. Restart Media Tagger to use the new version.\n"
+    )
+    released = update.read_record(venv)
+    assert released == replace(local, installed=release, local=False)
+    assert update.summary(update.check(released)) == "Media Tagger is up to date."
+    assert '"local"' not in (venv / update.RECORD_NAME).read_text(encoding="utf-8")
+
+
+def test_the_install_archive_command_installs_a_local_build(
+    github: FakeGitHub,
+    tmp_path: Path,
+    venv: Path,
+    pip: list[dict[str, str]],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    archive = github.save_archive(github.publish("work", FIRST), tmp_path / "local.zip")
+    _without_comment(archive)
+    command = ["install-archive", str(archive), github.repo, "--local"]
+    assert update.main([*command, "e" * 40]) == 0
+    assert capsys.readouterr().out == "Installed a local build of Media Tagger 0.1.0\n"
+    assert update.main([*command, "HEAD"]) == 1
+    assert "HEAD isn't the id of a commit" in capsys.readouterr().err
+
+
+def test_the_install_archive_command_refuses_files_of_another_version(
+    github: FakeGitHub,
+    tmp_path: Path,
+    venv: Path,
+    pip: list[dict[str, str]],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    archive = github.save_archive(github.publish("work", FIRST), tmp_path / "release.zip")
+    command = ["install-archive", str(archive), github.repo, "--version"]
+    assert update.main([*command, "0.2.0"]) == 1
+    assert "The archive of Media Tagger 0.2.0 holds 0.1.0 instead." in capsys.readouterr().err
+    assert update.read_record(venv) is None
+    assert update.main([*command, "0.1.0"]) == 0
+    assert capsys.readouterr().out == f"Installed Media Tagger 0.1.0 from {github.repo}\n"
+
+
 def test_the_install_command_runs_from_the_downloaded_files(tmp_path: Path) -> None:
-    """scripts/install.sh runs it from the snapshot it downloaded, before the venv has it."""
+    """scripts/install.sh runs it from the release it downloaded, before the venv has it."""
     result = subprocess.run(
         [sys.executable, "-P", "-m", "media_tagger.update", "--help"],
         cwd=tmp_path,
@@ -373,10 +653,13 @@ def test_the_install_command_runs_from_the_downloaded_files(tmp_path: Path) -> N
 def test_the_update_option_updates_the_install_without_git(
     github: FakeGitHub, installed: Installation, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    second = github.publish("second", SECOND)
+    second = github.release("0.2.0", SECOND)
     assert app.main(["--update"]) == 0
-    out = capsys.readouterr().out
-    assert f"1 new commit on main at {github.web}:\n  {second[:7]}  second\n" in out
-    assert out.endswith(f"Updated to {second[:7]}. Restart Media Tagger to use it.\n")
+    assert capsys.readouterr().out == (
+        "Checking for updates…\n"
+        "An update is available.\n"
+        "Updated. Restart Media Tagger to use the new version.\n"
+    )
+    assert update.detect() == replace(installed, installed=second, version="0.2.0")
     assert app.main(["--update"]) == 0
-    assert capsys.readouterr().out.endswith(f"Media Tagger is up to date ({second[:7]}).\n")
+    assert capsys.readouterr().out == "Checking for updates…\nMedia Tagger is up to date.\n"

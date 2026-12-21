@@ -1,4 +1,5 @@
-"""A stand-in for GitHub on localhost: one repository's API and archives, as the updater uses them."""
+"""A stand-in for GitHub on localhost: one repository's releases, API and archives, as the
+install script and the updater use them."""
 
 from __future__ import annotations
 
@@ -29,9 +30,13 @@ class FakeGitHub:
 
     def __init__(self) -> None:
         self.history: list[tuple[str, str, Mapping[str, str | bytes]]] = []
+        #: The releases published, oldest first: the version, and the commit tagged.
+        self.releases: list[tuple[str, str]] = []
         self.requests: list[Seen] = []
         #: Paths answered with this status and body instead, to act out a refusal.
         self.refusals: dict[str, tuple[int, bytes]] = {}
+        #: A name the repository had before, which GitHub sends on to the one it has now.
+        self.old_name = ""
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self._thread.start()
@@ -46,6 +51,13 @@ class FakeGitHub:
         """Make a commit of ``files`` on main, and return its id."""
         commit = hashlib.sha1(f"{len(self.history)} {message}".encode()).hexdigest()
         self.history.append((commit, message, files))
+        return commit
+
+    def release(self, version: str, files: Mapping[str, str | bytes]) -> str:
+        """Make a commit of ``files`` on main, publish it as release v``version``, the newest,
+        and return the commit."""
+        commit = self.publish(f"Release {version}", files)
+        self.releases.append((version, commit))
         return commit
 
     def archive(self, commit: str, top: str | None = None) -> bytes:
@@ -70,32 +82,36 @@ class FakeGitHub:
         if path in self.refusals:
             status, body = self.refusals[path]
             return status, {}, body
-        api = API
-        shas = [sha for sha, _, _ in self.history]
-        if path == f"{api}/commits/main" and shas:
-            return 200, {}, shas[-1].encode()
-        if path.startswith(f"{api}/commits/") and path.rsplit("/", 1)[1] in shas:
-            return 200, {}, json.dumps(self._entry(shas.index(path.rsplit("/", 1)[1]))).encode()
-        if path.startswith(f"{api}/compare/"):
-            base, _, head = path.rsplit("/", 1)[1].partition("...")
-            if base in shas and head in shas:
-                listed = [self._entry(i) for i in range(shas.index(base) + 1, shas.index(head) + 1)]
-                return 200, {}, json.dumps({"status": "ahead", "commits": listed}).encode()
-        archive_prefix = f"/{OWNER}/{NAME}/archive/"
+        moved = f"/{OWNER}/{self.old_name}/"
+        if self.old_name and path.startswith(moved):
+            return 301, {"Location": f"{self.web}/{path.removeprefix(moved)}"}, b""
+        site = f"/{OWNER}/{NAME}"
+        tags = {f"v{version}": commit for version, commit in self.releases}
+        newest = f"v{self.releases[-1][0]}" if self.releases else ""
+        last = path.rsplit("/", 1)[1]
+        if path == f"{site}/releases/latest":
+            # The newest release's page, or the list of releases when there is none.
+            page = f"{self.web}/releases/tag/{newest}" if newest else f"{self.web}/releases"
+            return 302, {"Location": page}, b""
+        if path.startswith(f"{site}/releases/tag/") and last in tags:
+            return 200, {}, b"<html>A release</html>"
+        if path == f"{API}/releases/latest" and newest:
+            return 200, {}, self._release_json(newest)
+        if path.startswith(f"{API}/releases/tags/") and last in tags:
+            return 200, {}, self._release_json(last)
+        archive_prefix = f"{site}/archive/"
         if path.startswith(archive_prefix) and path.endswith(".zip"):
             # GitHub sends archives on to codeload.github.com.
             return 302, {"Location": f"/codeload/{path.removeprefix(archive_prefix)}"}, b""
-        if path.startswith("/codeload/") and path.endswith(".zip"):
-            ref = path.removeprefix("/codeload/").removesuffix(".zip")
-            if ref == "refs/heads/main" and shas:
-                return 200, {}, self.archive(shas[-1], top=f"{NAME}-main")
-            if ref in shas:
-                return 200, {}, self.archive(ref)
+        tag = path.removeprefix("/codeload/refs/tags/").removesuffix(".zip")
+        if path.startswith("/codeload/refs/tags/") and tag in tags:
+            # GitHub names the folder after the tag, without its "v".
+            return 200, {}, self.archive(tags[tag], top=f"{NAME}-{tag.removeprefix('v')}")
         return 404, {}, json.dumps({"message": "Not Found"}).encode()
 
-    def _entry(self, index: int) -> dict[str, object]:
-        sha, message, _ = self.history[index]
-        return {"sha": sha, "commit": {"message": f"{message}\n\nMore about it."}}
+    def _release_json(self, tag: str) -> bytes:
+        release = {"tag_name": tag, "name": f"Media Tagger {tag.removeprefix('v')}"}
+        return json.dumps({**release, "draft": False, "prerelease": False}).encode()
 
     def _handler(self) -> type[BaseHTTPRequestHandler]:
         github = self

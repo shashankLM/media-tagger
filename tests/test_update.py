@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from media_tagger import __version__, app, update
+from media_tagger import app, update
 from media_tagger.update import BRANCH, Installation, Method, UpdateError
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -84,19 +84,17 @@ def test_this_checkout_runs_as_a_checkout() -> None:
     assert update.detect() == Installation(Method.CHECKOUT, ROOT)
 
 
-def test_a_checkout_behind_main_lists_what_is_new_and_moves_forward(
-    remote: Remote, checkout: Installation
-) -> None:
+def test_a_checkout_behind_main_moves_forward(remote: Remote, checkout: Installation) -> None:
+    assert checkout.clone is not None
+    head = _git(checkout.clone, "rev-parse", "HEAD")
     latest = remote.publish("second", "third")
     status = update.check(checkout)
-    assert [commit.subject for commit in status.commits] == ["third", "second"]
-    assert (status.latest, status.remote, status.blocker) == (latest, str(remote.origin), "")
-    assert not status.up_to_date
+    assert (status.current, status.target) == (head, latest)
+    assert status.available and status.blocker == ""
     assert update.apply(status) == latest
-    assert checkout.clone is not None
     assert _git(checkout.clone, "rev-parse", "HEAD") == latest
     assert (checkout.clone / "third.txt").is_file()
-    assert update.check(checkout).up_to_date
+    assert not update.check(checkout).available
 
 
 def _edit(clone: Path) -> None:
@@ -142,7 +140,7 @@ def test_a_checkout_ahead_of_main_is_up_to_date(checkout: Installation) -> None:
     assert checkout.clone is not None
     _commit(checkout.clone, "mine")
     status = update.check(checkout)
-    assert status.up_to_date and status.blocker == ""
+    assert not status.available and status.blocker == ""
 
 
 def test_an_unreachable_origin_says_so(remote: Remote, checkout: Installation) -> None:
@@ -175,41 +173,31 @@ def test_only_the_top_of_a_git_clone_updates(tmp_path: Path, checkout: Installat
 def test_installations_that_cant_update_themselves_say_how() -> None:
     package = update.manual_steps(Installation(Method.PACKAGE))
     assert "make deb" in package
-    assert f"sudo apt install --reinstall ./dist/media-tagger_{__version__}_" in package
+    assert "make deb\n    sudo apt install --reinstall ./dist/media-tagger_<version>_" in package
     assert f"{sys.executable} -m pip install ." in update.manual_steps(Installation(Method.OTHER))
     assert update.manual_steps(Installation(Method.CHECKOUT, ROOT)) == ""
     with pytest.raises(UpdateError, match="make deb"):
         update.check(Installation(Method.PACKAGE))
 
 
-def test_the_update_option_lists_the_commits_and_moves_the_checkout(
+def test_the_update_option_says_only_whether_there_is_an_update_and_moves_the_checkout(
     remote: Remote,
     checkout: Installation,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    assert checkout.clone is not None
     latest = remote.publish("second")
     monkeypatch.setattr(update, "detect", lambda: checkout)
     assert app.main(["--update"]) == 0
-    out = capsys.readouterr().out
-    assert f"1 new commit on main at {remote.origin}:\n  {latest[:7]}  second\n" in out
-    assert out.endswith(f"Updated to {latest[:7]}. Restart Media Tagger to use it.\n")
+    assert capsys.readouterr().out == (
+        "Checking for updates…\n"
+        "An update is available.\n"
+        "Updated. Restart Media Tagger to use the new version.\n"
+    )
+    assert _git(checkout.clone, "rev-parse", "HEAD") == latest
     assert app.main(["--update"]) == 0
-    assert capsys.readouterr().out.endswith(f"Media Tagger is up to date ({latest[:7]}).\n")
-
-
-def test_the_update_option_cuts_a_long_list_short(
-    remote: Remote,
-    checkout: Installation,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    remote.publish(*(f"change-{n}" for n in range(app.LISTED_COMMITS + 3)))
-    monkeypatch.setattr(update, "detect", lambda: checkout)
-    assert app.main(["--update"]) == 0
-    out = capsys.readouterr().out
-    assert f"{app.LISTED_COMMITS + 3} new commits" in out
-    assert "  … and 3 more\n" in out and "change-2\n" not in out
+    assert capsys.readouterr().out == "Checking for updates…\nMedia Tagger is up to date.\n"
 
 
 def test_the_update_option_leaves_held_work_alone(
@@ -223,7 +211,11 @@ def test_the_update_option_leaves_held_work_alone(
     remote.publish("second")
     monkeypatch.setattr(update, "detect", lambda: checkout)
     assert app.main(["--update"]) == 1
-    assert "has changes that aren't committed" in capsys.readouterr().err
+    out, err = capsys.readouterr()
+    assert out == "Checking for updates…\nAn update is available.\n"
+    assert err == (
+        f"{checkout.clone} has changes that aren't committed. Commit or undo them to update.\n"
+    )
 
 
 def test_the_update_option_says_how_when_it_cant(

@@ -49,6 +49,14 @@ def isolated_home(
     return home
 
 
+@pytest.fixture(autouse=True)
+def without_make_variables(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep out what an outer make hands on, such as make release's VERSION: the Makefile's
+    targets read those names."""
+    for variable in ("MAKEFLAGS", "MFLAGS", "VERSION", "REV", "NOTES"):
+        monkeypatch.delenv(variable, raising=False)
+
+
 def _ffmpeg() -> str:
     tool = ffmpeg.find_tool("ffmpeg")
     if tool is None:

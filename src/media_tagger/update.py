@@ -1,19 +1,21 @@
-"""Updating this installation from the main branch it came from.
+"""Updating this installation: the user install to the newest release, a checkout to main.
 
 How depends on how Media Tagger runs:
 
-- **The user install** (``scripts/install.sh``) keeps GitHub's snapshot of main and a venv
-  in ``~/.local/share/media-tagger``. GitHub's API says what is new, and the new snapshot is
-  installed into the venv. A record beside the venv's ``pyvenv.cfg`` says which repository
-  updates come from and which commit is installed, so an update that failed halfway shows
-  up as not done.
+- **The user install** (``scripts/install.sh``) keeps the files of a release, as GitHub
+  archives its tag, and a venv in ``~/.local/share/media-tagger``. GitHub's API says which
+  release is the newest, and that release is installed into the venv; it never goes back
+  to an older one by itself. A record beside the venv's ``pyvenv.cfg`` says which repository
+  the releases come from and which version is installed, so an update that failed halfway
+  shows up as not done. A local build of a clone (``make install``) is installed the same
+  way, and the newest release can replace it.
 - **A checkout** (``python main.py``, ``bin/media-tagger``, ``pip install -e``) moves to the
   remote's main only forward. A checkout on another branch, with uncommitted changes or with
   commits of its own holds someone's work, so it is left alone and the reason given.
 - **Anything else** (the system package, a copy pip installed) can't update itself:
   ``manual_steps`` says how to.
 
-pip builds in the folder it installs from, so it gets a copy of the snapshot, and the files
+pip builds in the folder it installs from, so it gets a copy of the release, and the files
 kept stay as GitHub made them. Nothing here touches Qt or prompts: git runs with terminal
 prompts off, so a remote that wants a password fails instead of waiting for one.
 """
@@ -47,7 +49,7 @@ from media_tagger.core.atomic import write_text_atomic
 REMOTE = "origin"
 BRANCH = "main"
 TRACKING = f"refs/remotes/{REMOTE}/{BRANCH}"
-#: Beside the user install's pyvenv.cfg: the repository it came from and the commit installed.
+#: Beside the user install's pyvenv.cfg: the repository it came from and the version installed.
 RECORD_NAME = f"{APP_ID}-install.json"
 
 PACKAGE_DIR = Path(__file__).resolve().parent
@@ -56,6 +58,12 @@ _GIT_TIMEOUT_S = 60
 _FETCH_TIMEOUT_S = 300
 _HTTP_TIMEOUT_S = 60
 _SHA = re.compile(r"[0-9a-f]{40}")
+#: A release's version; its tag is "v" and the version.
+_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+#: A version as someone types it: 0.2.0 or v0.2.0.
+_TYPED = re.compile(r"[vV]?([0-9]+\.[0-9]+\.[0-9]+)")
+_VERSION_LINE = re.compile(r'^__version__ = "([^"]*)"$', re.MULTILINE)
+_JSON = "application/vnd.github+json"
 _REPAIR = "Run scripts/install.sh again to repair the install."
 _TAIL_LINES = 12
 _DEB_ARCH = {"x86_64": "amd64", "aarch64": "arm64"}
@@ -79,8 +87,12 @@ class Installation:
     clone: Path | None = None
     #: The commit the user install was installed from. A checkout runs its HEAD.
     installed: str | None = None
-    #: The GitHub repository the user install downloads from.
+    #: The GitHub repository the user install downloads releases from.
     repo: str | None = None
+    #: The release the user install runs.
+    version: str | None = None
+    #: The user install is a local build of a clone, not a release.
+    local: bool = False
 
     @property
     def updates_itself(self) -> bool:
@@ -88,28 +100,18 @@ class Installation:
 
 
 @dataclass(frozen=True)
-class Commit:
-    short: str
-    subject: str
-
-
-@dataclass(frozen=True)
 class Status:
-    """The remote's main, against what runs now."""
+    """What an update would install, against what runs now."""
 
     installation: Installation
-    #: The remote's URL, to say where updates come from.
-    remote: str
+    #: What runs now.
     current: str
-    latest: str
-    #: On the remote's main but not in ``current``, newest first.
-    commits: tuple[Commit, ...]
-    #: Why the clone can't move to ``latest``; empty when it can.
+    #: What an update installs.
+    target: str
+    #: Whether ``target`` is new to this installation.
+    available: bool
+    #: Why the clone can't move to ``target``; empty when it can.
     blocker: str = ""
-
-    @property
-    def up_to_date(self) -> bool:
-        return not self.commits
 
 
 def detect() -> Installation:
@@ -126,28 +128,42 @@ def detect() -> Installation:
 
 
 def install_source() -> Path:
-    """The user install's own copy of main, its files as GitHub's snapshot has them."""
+    """The user install's own copy of its release, the files as GitHub archives them."""
     return paths.data_dir() / "source"
 
 
 def read_record(prefix: Path) -> Installation | None:
     """The user install recorded in ``prefix``, if its record is readable.
 
-    An install that came as a git clone, before installs were snapshots, recorded the clone in
-    place of the repository: it reads as unrecorded, and the install script makes it a snapshot.
+    An install from before releases recorded a commit of main and the repository, or the clone
+    it came from, but no version. Its updater installs the newest main and then restarts, so
+    the version that reads its record is the one installed.
     """
     try:
         record = json.loads((prefix / RECORD_NAME).read_text(encoding="utf-8"))
-        commit, repo = record["commit"], record["repo"]
-    except (OSError, ValueError, KeyError, TypeError):
+        commit, local = record["commit"], record.get("local", False)
+        version, repo = record.get("version", __version__), record.get("repo")
+        if "version" not in record and repo is None:
+            repo = _origin_of(Path(record["clone"]))
+    except (OSError, ValueError, KeyError, TypeError, UpdateError):
         return None
-    if not (isinstance(commit, str) and commit and isinstance(repo, str) and repo):
+    if not (isinstance(repo, str) and repo and isinstance(commit, str) and commit):
         return None
-    return Installation(Method.USER_INSTALL, installed=commit, repo=repo)
+    if not (isinstance(version, str) and _VERSION.fullmatch(version) and isinstance(local, bool)):
+        return None
+    return Installation(
+        Method.USER_INSTALL, installed=commit, repo=repo, version=version, local=local
+    )
 
 
 def write_record(prefix: Path, installation: Installation) -> None:
-    record = {"repo": installation.repo, "commit": installation.installed}
+    record: dict[str, object] = {
+        "repo": installation.repo,
+        "version": installation.version,
+        "commit": installation.installed,
+    }
+    if installation.local:
+        record["local"] = True
     write_text_atomic(prefix / RECORD_NAME, json.dumps(record, indent=2) + "\n")
 
 
@@ -160,8 +176,9 @@ def manual_steps(installation: Installation) -> str:
             "package again in a clone of the repository and install it over this one:\n\n"
             "    git pull\n"
             "    make deb\n"
-            f"    sudo apt install --reinstall ./dist/{APP_ID}_{__version__}_{arch}.deb\n\n"
-            "The user install needs no sudo and updates itself: see scripts/install.sh."
+            f"    sudo apt install --reinstall ./dist/{APP_ID}_<version>_{arch}.deb\n\n"
+            "with the version make deb names, the one pulled. The user install needs no sudo "
+            "and updates itself: see scripts/install.sh."
         )
     if installation.method is Method.OTHER:
         return (
@@ -175,9 +192,9 @@ def manual_steps(installation: Installation) -> str:
 
 
 def check(installation: Installation) -> Status:
-    """Fetch the remote's main and compare it with what runs now."""
+    """Find what an update would install: the newest release, or the remote's main."""
     if installation.method is Method.USER_INSTALL:
-        return _check_archive(installation)
+        return _check_release(installation)
     clone = _clone_of(installation)
     remote = _git(
         clone, "remote", "get-url", REMOTE, failure=f"{clone} has no remote named {REMOTE}"
@@ -192,60 +209,122 @@ def check(installation: Installation) -> Status:
         failure=f"Couldn't get {BRANCH} from {remote}",
         timeout=_FETCH_TIMEOUT_S,
     )
-    latest = _commit(clone, TRACKING)
+    target = _commit(clone, TRACKING)
     head = _commit(clone, "HEAD")
-    commits = _log(clone, f"{head}..{latest}")
-    blocker = _blocker(clone, head, latest) if commits else ""
-    return Status(installation, remote, head, latest, commits, blocker)
+    available = int(_git(clone, "rev-list", "--count", f"{head}..{target}")) > 0
+    blocker = _blocker(clone, head, target) if available else ""
+    return Status(installation, head, target, available, blocker)
+
+
+def summary(status: Status) -> str:
+    """What ``status`` comes to, in a line for the user: never which versions there are."""
+    if status.installation.local:
+        return "This is a local build."
+    return "An update is available." if status.available else f"{APP_NAME} is up to date."
+
+
+def find_release(installation: Installation, typed: str) -> Status | None:
+    """The update to the release ``typed`` names, such as 0.2.0 or v0.2.0, even an older one or
+    the one installed; None when no release has exactly that version.
+
+    GitHub is asked about that release alone, so nothing here learns which others there are.
+    """
+    repo, current = _release_of(installation)
+    named = _TYPED.fullmatch(typed.strip())
+    if named is None:
+        return None
+    version = named.group(1)
+    _, api, slug = _github(repo)
+    answer = _download(f"{api}/repos/{slug}/releases/tags/{_tag(version)}", _JSON, missing=b"")
+    if not answer or _released_version(answer, slug) != version:
+        return None
+    return Status(installation, current, version, available=True)
 
 
 def apply(status: Status, *, quiet: bool = True) -> str:
-    """Bring the installation to ``status.latest``, and return that commit.
+    """Bring the installation to ``status.target``, and return it: a version or a commit.
 
     ``quiet`` keeps pip's output for the error message rather than printing it.
     """
     installation = status.installation
     if installation.method is Method.USER_INSTALL:
-        repo, _ = _archive_of(installation)
-        return download(repo, status.latest, quiet=quiet)
+        repo, _ = _release_of(installation)
+        return download(repo, status.target, quiet=quiet)
     clone = _clone_of(installation)
-    blocker = _blocker(clone, _commit(clone, "HEAD"), status.latest)
+    blocker = _blocker(clone, _commit(clone, "HEAD"), status.target)
     if blocker:
         raise UpdateError(blocker)
     moved = f"Couldn't move {clone} to the new {BRANCH}"
-    _git(clone, "merge", "--ff-only", "--quiet", status.latest, failure=moved)
-    return status.latest
+    _git(clone, "merge", "--ff-only", "--quiet", status.target, failure=moved)
+    return status.target
 
 
-def download(repo: str, commit: str, *, quiet: bool = False) -> str:
-    """Install ``commit`` of the GitHub repository ``repo`` into this venv."""
+def download(repo: str, version: str, *, quiet: bool = False) -> str:
+    """Install release ``version`` of the GitHub repository ``repo`` into this venv."""
     web, _, _ = _github(repo)
     with tempfile.TemporaryDirectory(prefix=f"{APP_ID}-") as temp:
         archive = Path(temp) / "source.zip"
-        archive.write_bytes(_download(f"{web}/archive/{commit}.zip", "application/zip"))
+        url = f"{web}/archive/refs/tags/{_tag(version)}.zip"
+        archive.write_bytes(_download(url, "application/zip"))
+        return install_archive(archive, repo, version=version, quiet=quiet)
+
+
+def install_clone(clone: Path, *, quiet: bool = False) -> str:
+    """Install the commit ``clone`` has checked out, as an install script from before releases
+    asks once it has moved its clone to the newest main; returns the version. The clone gives
+    way to a copy of the files, as a release's do."""
+    clone = clone.resolve()
+    repo = _origin_of(clone)
+    with tempfile.TemporaryDirectory(prefix=f"{APP_ID}-") as temp:
+        archive = Path(temp) / "source.zip"
+        failure = f"Couldn't pack the files of {clone}"
+        pack = ["archive", "--format=zip", f"--prefix={APP_ID}/", f"--output={archive}", "HEAD"]
+        _git(clone, *pack, failure=failure)
         return install_archive(archive, repo, quiet=quiet)
 
 
-def install_archive(archive: Path, repo: str, *, quiet: bool = False) -> str:
-    """Install GitHub's archive of a commit of ``repo`` into this venv, and record it.
+def install_archive(
+    archive: Path,
+    repo: str,
+    *,
+    version: str | None = None,
+    local: str | None = None,
+    quiet: bool = False,
+) -> str:
+    """Install GitHub's archive of a release of ``repo`` into this venv, and record it.
 
-    GitHub makes archives with git, which names the commit in the zip's comment. The files
-    then become the user install's own copy of main, in place of the one before, and keep
-    the install script for --uninstall. Returns the commit.
+    GitHub makes archives with git, which names the commit in the zip's comment; the version
+    is the one the files say, which must be ``version`` when that is given. ``local`` makes it
+    a local build instead, packed from that commit of a clone or from a working tree on it.
+    The files then become the user install's own copy, in place of the one before, and keep
+    the install script for --uninstall. Returns the version.
     """
     _require_venv()
+    if local is not None and not _SHA.fullmatch(local):
+        raise UpdateError(f"{local} isn't the id of a commit.")
     with tempfile.TemporaryDirectory(prefix=f"{APP_ID}-") as temp:
-        commit, files = _unpack(archive, Path(temp) / "unpacked")
+        commit, files = _unpack(archive, Path(temp) / "unpacked", local)
+        found = _version_of(files, archive)
+        if version is not None and found != version:
+            raise UpdateError(f"The archive of {APP_NAME} {version} holds {found} instead.")
         build = Path(temp) / "build"
         shutil.copytree(files, build)
         _pip_install(build, quiet=quiet)
         _replace(install_source(), files)
-    write_record(Path(sys.prefix), Installation(Method.USER_INSTALL, installed=commit, repo=repo))
-    return commit
+    installed = Installation(
+        Method.USER_INSTALL, installed=commit, repo=repo, version=found, local=local is not None
+    )
+    write_record(Path(sys.prefix), installed)
+    return found
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """The step scripts/install.sh hands over: ``install-archive ARCHIVE REPO``."""
+    """The step scripts/install.sh hands over:
+    ``install-archive ARCHIVE REPO [--version VERSION] [--local COMMIT]``.
+
+    Every release must take this command as it is: the newest install script hands the
+    archive of any release, even an older one, to that release's own updater.
+    """
     parser = argparse.ArgumentParser(
         prog="python -m media_tagger.update",
         description=f"Install {APP_NAME} into the venv running this, recorded so that the "
@@ -253,17 +332,41 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     commands = parser.add_subparsers(dest="command", required=True)
     archive_command = commands.add_parser(
-        "install-archive", help="install ARCHIVE, GitHub's archive of a commit of REPO"
+        "install-archive", help="install ARCHIVE, GitHub's archive of a release of REPO"
     )
     archive_command.add_argument("archive", type=Path)
     archive_command.add_argument("repo")
+    archive_command.add_argument(
+        "--version", help="ARCHIVE is the release VERSION: files that say another are refused"
+    )
+    archive_command.add_argument(
+        "--local",
+        metavar="COMMIT",
+        help="ARCHIVE is a local build of a clone at COMMIT, not a release; updates still "
+        "come from REPO's releases",
+    )
+    clone_command = commands.add_parser(
+        "install", help="install CLONE's HEAD: the step install scripts from before releases take"
+    )
+    clone_command.add_argument("clone", type=Path)
     args = parser.parse_args(argv)
+    if args.command == "install":
+        try:
+            version = install_clone(args.clone)
+        except UpdateError as error:
+            print(f"{APP_ID}: {error}", file=sys.stderr)
+            return 1
+        print(f"Installed {APP_NAME} {version}")
+        return 0
     try:
-        commit = install_archive(args.archive, args.repo)
+        version = install_archive(args.archive, args.repo, version=args.version, local=args.local)
     except UpdateError as error:
         print(f"{APP_ID}: {error}", file=sys.stderr)
         return 1
-    print(f"Installed {APP_NAME} {commit[:7]} from {args.repo}")
+    if args.local is None:
+        print(f"Installed {APP_NAME} {version} from {args.repo}")
+    else:
+        print(f"Installed a local build of {APP_NAME} {version}")
     return 0
 
 
@@ -277,9 +380,9 @@ def _clone_of(installation: Installation) -> Path:
     return clone
 
 
-def _blocker(clone: Path, head: str, latest: str) -> str:
-    """Why ``clone`` can't move from ``head`` to ``latest`` without losing work, if it can't."""
-    if head == latest:
+def _blocker(clone: Path, head: str, target: str) -> str:
+    """Why ``clone`` can't move from ``head`` to ``target`` without losing work, if it can't."""
+    if head == target:
         return ""
     switch = f"git -C {shlex.quote(str(clone))} switch {BRANCH}"
     branch = _git(clone, "rev-parse", "--abbrev-ref", "HEAD")
@@ -289,7 +392,7 @@ def _blocker(clone: Path, head: str, latest: str) -> str:
         return f"{clone} is on {branch}, not {BRANCH}. Switch it to {BRANCH} to update: {switch}"
     if _git(clone, "status", "--porcelain", "--untracked-files=no"):
         return f"{clone} has changes that aren't committed. Commit or undo them to update."
-    ahead = int(_git(clone, "rev-list", "--count", f"{latest}..HEAD"))
+    ahead = int(_git(clone, "rev-list", "--count", f"{target}..HEAD"))
     if ahead:
         commits = "a commit" if ahead == 1 else f"{ahead} commits"
         return (
@@ -306,26 +409,82 @@ def _require_work_tree(path: Path) -> None:
         raise UpdateError(f"{path} isn't a git clone: it is inside {top}")
 
 
+def _origin_of(clone: Path) -> str:
+    """The web address of the repository ``clone`` came from."""
+    remote = _git(clone, "remote", "get-url", REMOTE, failure=f"{clone} has no {REMOTE}")
+    address = _web_address(remote)
+    if address is None:
+        raise UpdateError(f"{clone} came from {remote}, which isn't a web address.")
+    return address
+
+
+def _web_address(address: str) -> str | None:
+    """The repository ``address`` names, as a web address without credentials, if it has one:
+    a clone made over SSH names GitHub in a form downloads can't use."""
+    for ssh in ("git@github.com:", "ssh://git@github.com/"):
+        if address.startswith(ssh):
+            address = "https://github.com/" + address.removeprefix(ssh)
+    url = urllib.parse.urlsplit(address)
+    if url.scheme not in ("http", "https") or not url.netloc:
+        return None
+    return urllib.parse.urlunsplit(url._replace(netloc=url.netloc.rpartition("@")[2]))
+
+
 def _unrecorded() -> str:
     record = Path(sys.prefix) / RECORD_NAME
-    return f"{record} doesn't say which repository this was installed from. {_REPAIR}"
+    return f"{record} doesn't say which release of which repository this is. {_REPAIR}"
 
 
-def _archive_of(installation: Installation) -> tuple[str, str]:
-    """The repository the user install downloads from, and the commit it has."""
-    repo, installed = installation.repo, installation.installed
-    if repo is None or installed is None:
+def _release_of(installation: Installation) -> tuple[str, str]:
+    """The repository the user install downloads releases from, and the version it has."""
+    repo, version = installation.repo, installation.version
+    if repo is None or version is None:
         raise UpdateError(_unrecorded())
-    return repo, installed
+    return repo, version
 
 
-def _check_archive(installation: Installation) -> Status:
-    """Ask GitHub for the newest main, and the commits on it that the install lacks."""
-    repo, current = _archive_of(installation)
-    web, api, slug = _github(repo)
-    latest = _latest(api, slug)
-    commits = () if latest == current else _new_commits(api, slug, current, latest)
-    return Status(installation, web, current, latest, commits)
+def _check_release(installation: Installation) -> Status:
+    """Ask GitHub for the newest release, against the version installed."""
+    repo, current = _release_of(installation)
+    _, api, slug = _github(repo)
+    answer = _download(f"{api}/repos/{slug}/releases/latest", _JSON, missing=b"")
+    if not answer:
+        raise UpdateError(f"GitHub has no release of {slug}.")
+    latest = _released_version(answer, slug)
+    newer = _order(latest) > _order(current)
+    return Status(installation, current, latest, installation.local or newer)
+
+
+def _released_version(answer: bytes, slug: str) -> str:
+    """The version GitHub's description of a release of ``slug`` names in its tag."""
+    try:
+        tag = json.loads(answer)["tag_name"]
+    except (ValueError, KeyError, TypeError) as error:
+        raise UpdateError(f"Couldn't read GitHub's description of a release: {error}") from error
+    version = tag.removeprefix("v") if isinstance(tag, str) else ""
+    if not (isinstance(tag, str) and tag == _tag(version) and _VERSION.fullmatch(version)):
+        raise UpdateError(f"{slug}'s release “{tag}” isn't a version of {APP_NAME}.")
+    return version
+
+
+def _tag(version: str) -> str:
+    return f"v{version}"
+
+
+def _order(version: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in version.split("."))
+
+
+def _version_of(files: Path, archive: Path) -> str:
+    """The version of the files of ``archive``, as their package says."""
+    try:
+        package = (files / "src" / "media_tagger" / "__init__.py").read_text(encoding="utf-8")
+    except OSError:
+        package = ""
+    found = _VERSION_LINE.search(package)
+    if found is None or not _VERSION.fullmatch(found.group(1)):
+        raise UpdateError(f"{archive.name} doesn't say which version of {APP_NAME} it holds.")
+    return found.group(1)
 
 
 def _github(repo: str) -> tuple[str, str, str]:
@@ -335,43 +494,15 @@ def _github(repo: str) -> tuple[str, str, str]:
     """
     url = urllib.parse.urlsplit(repo.removesuffix("/").removesuffix(".git"))
     parts = url.path.strip("/").split("/")
-    if url.scheme not in ("http", "https") or not url.netloc or len(parts) < 2:
+    host = url.netloc.rpartition("@")[2]
+    if url.scheme not in ("http", "https") or not host or len(parts) < 2:
         raise UpdateError(f"{repo} isn't the web address of a GitHub repository.")
-    web = f"{url.scheme}://{url.netloc}/{'/'.join(parts)}"
-    if url.netloc == "github.com":
+    web = f"{url.scheme}://{host}/{'/'.join(parts)}"
+    if url.hostname == "github.com":
         api = "https://api.github.com"
     else:
-        api = f"{url.scheme}://{url.netloc}/api/v3"
+        api = f"{url.scheme}://{host}/api/v3"
     return web, api, "/".join(parts[-2:])
-
-
-def _latest(api: str, slug: str) -> str:
-    answer = _download(f"{api}/repos/{slug}/commits/{BRANCH}", "application/vnd.github.sha")
-    commit = answer.decode("ascii", "replace").strip()
-    if not _SHA.fullmatch(commit):
-        raise UpdateError(f"GitHub didn't say which commit is the newest on {slug}'s {BRANCH}.")
-    return commit
-
-
-def _new_commits(api: str, slug: str, current: str, latest: str) -> tuple[Commit, ...]:
-    """The commits ``latest`` has and ``current`` doesn't, newest first.
-
-    GitHub can't compare with a commit it doesn't know, such as one a force-push dropped:
-    then the list holds ``latest`` alone.
-    """
-    json_type = "application/vnd.github+json"
-    answer = _download(f"{api}/repos/{slug}/compare/{current}...{latest}", json_type, missing=b"")
-    try:
-        if answer:
-            listed = json.loads(answer)["commits"]
-        else:
-            listed = [json.loads(_download(f"{api}/repos/{slug}/commits/{latest}", json_type))]
-        return tuple(
-            Commit(entry["sha"][:7], entry["commit"]["message"].partition("\n")[0])
-            for entry in reversed(listed)
-        )
-    except (ValueError, KeyError, TypeError, AttributeError) as error:
-        raise UpdateError(f"Couldn't read GitHub's list of commits on {slug}: {error}") from error
 
 
 def _download(url: str, accept: str, *, missing: bytes | None = None) -> bytes:
@@ -402,13 +533,15 @@ def _refusal(error: urllib.error.HTTPError) -> str:
     return message.split(". ")[0] if isinstance(message, str) and message else str(error.reason)
 
 
-def _unpack(archive: Path, target: Path) -> tuple[str, Path]:
-    """Unpack ``archive`` into ``target``: the commit it names, and its one folder."""
+def _unpack(archive: Path, target: Path, commit: str | None = None) -> tuple[str, Path]:
+    """Unpack ``archive`` into ``target``: the commit it holds, which its comment names unless
+    ``commit`` says, and its one folder."""
     try:
         with zipfile.ZipFile(archive) as files:
-            commit = files.comment.decode("ascii", "replace").strip()
-            if not _SHA.fullmatch(commit):
-                raise UpdateError(f"{archive.name} doesn't say which commit it holds.")
+            if commit is None:
+                commit = files.comment.decode("ascii", "replace").strip()
+                if not _SHA.fullmatch(commit):
+                    raise UpdateError(f"{archive.name} doesn't say which commit it holds.")
             files.extractall(target)
             for info in files.infolist():
                 path = (target / info.filename).resolve()
@@ -457,11 +590,6 @@ def _commit(repo: Path, revision: str) -> str:
         f"{revision}^{{commit}}",
         failure=f"{repo} has no commit {revision}",
     )
-
-
-def _log(repo: Path, revisions: str) -> tuple[Commit, ...]:
-    output = _git(repo, "log", "--format=%h%x1f%s", revisions)
-    return tuple(Commit(*line.split("\x1f", 1)) for line in output.splitlines())
 
 
 def _git(repo: Path, *args: str, failure: str = "", timeout: float = _GIT_TIMEOUT_S) -> str:

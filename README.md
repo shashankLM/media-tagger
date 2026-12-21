@@ -27,31 +27,34 @@ on `PATH` is optional: it makes the video thumbnails, and playback works without
 
 ### User install
 
-One command installs Media Tagger for you, without sudo, and the app updates itself from
-then on. It is the one to give people:
+One command installs the newest release of Media Tagger for you, without sudo, and the app
+updates itself from then on. It is the one to give people:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/shashankLM/media-tagger/main/scripts/install.sh | sh
+curl -fsSL https://github.com/shashankLM/media-tagger/releases/latest/download/install.sh | sh
 ```
 
 `wget -qO- <the same URL> | sh` works too, and so does `scripts/install.sh` in a checkout.
-It says what it is about to do and asks first, then puts GitHub's snapshot of `main` (its
-files, without the git history) and a Python environment for it in
-`~/.local/share/media-tagger`, the `media-tagger` command in `~/.local/bin`, and the app menu
-entry with its icon. The environment remembers where it came from, which is how Help > Update
-knows what to do.
+It says what it is about to do and asks first, then puts the release's files and a Python
+environment for them in `~/.local/share/media-tagger`, the `media-tagger` command in
+`~/.local/bin`, and the app menu entry with its icon. The environment remembers which
+release it holds and where it came from, which is how Help > Update knows what to do.
 
 It needs curl or wget, and Python 3.11 or newer that can make a venv; git isn't used. Updates
-ask GitHub's API what is new, which takes 60 requests an hour from each IP address; a check
-costs one or two. Where `python3` can't make a venv (Ubuntu keeps that in `python3-venv`,
-which needs sudo), it offers to download [uv](https://docs.astral.sh/uv/) into
-`~/.local/bin`, which brings a Python of its own, also without sudo. `--yes` answers every
-question; `MEDIA_TAGGER_PYTHON` names the Python to use and `MEDIA_TAGGER_REPO` the GitHub
+ask GitHub's API for the newest release, which takes 60 requests an hour from each IP
+address; a check costs one. Where `python3` can't make a venv (Ubuntu keeps that in
+`python3-venv`, which needs sudo), it offers to download [uv](https://docs.astral.sh/uv/)
+into `~/.local/bin`, which brings a Python of its own, also without sudo. `--yes` answers
+every question, and `… | MEDIA_TAGGER_VERSION=0.1.0 sh` installs that release in place of
+the newest; `MEDIA_TAGGER_PYTHON` names the Python to use and `MEDIA_TAGGER_REPO` the GitHub
 repository to install from.
 
-**Update:** Help > Update Media Tagger… lists what is new on `main`, installs it and
-offers to restart into it. `media-tagger --update` updates it from a terminal, and so does
-running the install command again.
+**Update:** Help > Update Media Tagger… says whether a newer release is out, installs it
+when you say so and offers to restart into it. It never goes back by itself; Specific
+version… installs the release you type, an older one too. Folders a newer version tagged
+open view-only in an older one, or not at all if their tag set is newer too, so going back
+changes none of them. `media-tagger --update` updates from a terminal, and so does running
+the install command again.
 
 **Remove:** `sh ~/.local/share/media-tagger/source/scripts/install.sh --uninstall`, or the
 install command with `sh -s -- --uninstall` in place of `sh`. Settings and tags stay.
@@ -101,7 +104,7 @@ install again either way.
 
 ```bash
 make deb                           # fresh venv, tests, PyInstaller
-sudo apt install ./dist/media-tagger_0.1.0_amd64.deb
+sudo apt install ./dist/media-tagger_<version>_amd64.deb    # the file make deb names
 ```
 
 The package puts a self-contained bundle (Python, Qt and the app) in `/opt/media-tagger`,
@@ -115,12 +118,12 @@ restart the app. Help > Update Media Tagger… shows these steps too:
 
 ```bash
 make deb
-sudo apt install --reinstall ./dist/media-tagger_0.1.0_amd64.deb
+sudo apt install --reinstall ./dist/media-tagger_<version>_amd64.deb
 ```
 
 apt skips a package whose version is already installed, hence `--reinstall` while the
-version stays the same. After a version bump (in `pyproject.toml` and
-`src/media_tagger/__init__.py`), a plain `sudo apt install` of the new file upgrades it.
+version stays the same. A newer release has a newer version, so a plain `sudo apt install`
+of a package built from it upgrades the old one.
 
 ### App menu entry
 
@@ -275,10 +278,25 @@ so the record of who tagged what, and when, is kept.
 ## Development
 
 ```bash
-make dev      # pip install -e '.[dev]' into the env
-make test     # pytest, offscreen
-make lint     # ruff
-make help     # every target
+make dev                      # pip install -e '.[dev]' into the env
+make test                     # pytest, offscreen
+make lint                     # ruff
+make install                  # this checkout as your user install, to try it as users get it
+make release VERSION=0.2.0    # tag main, push it and publish the release
+make help                     # every target
 ```
+
+A release is a tag `vX.Y.Z` on `main` and a GitHub release carrying `install.sh`; the user
+install takes the newest. `make release` checks that `main` is checked out with nothing
+uncommitted and isn't behind `origin`, that the version comes after every release's, that
+`gh` is signed in and that `make test lint` passes. Then it asks, sets the version in
+`src/media_tagger/__init__.py` and the app's metainfo, tags the commit, pushes `main` and
+the tag together and publishes the release. The notes list the `feat`, `fix` and `perf`
+commits since the last release; `NOTES=file` gives others. Keep that file outside the
+checkout, since the checkout must have nothing uncommitted.
+
+`make install` installs the checkout as it is, changes not yet committed included;
+`REV=HEAD` installs only what is committed, and `VERSION=0.1.0` a release. Help > Update
+calls such an install a local build and offers the newest release in its place.
 
 [CLAUDE.md](CLAUDE.md) has the rules the code keeps: layering, storage, sizing and tests.

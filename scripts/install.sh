@@ -1,7 +1,7 @@
 #!/bin/sh
 # Install Media Tagger for the user who runs this, without sudo, set up to update itself:
 #
-#   ~/.local/share/media-tagger/source   GitHub's snapshot of main, without git history: the
+#   ~/.local/share/media-tagger/source   the files of a release, as GitHub archives it: the
 #                                        files installed, and this script for --uninstall
 #   ~/.local/share/media-tagger/venv     a Python environment with Media Tagger installed
 #   ~/.local/bin/media-tagger            the command
@@ -11,19 +11,23 @@
 # `media-tagger --update` update it too. --uninstall takes it all away; settings and tags stay.
 #
 # It runs from a clone (scripts/install.sh) or on its own:
-#   curl -fsSL https://raw.githubusercontent.com/shashankLM/media-tagger/main/scripts/install.sh | sh
-# and installs main of MEDIA_TAGGER_REPO, a repository on GitHub: by default the remote of the
-# clone it runs from, else the GitHub repository. MEDIA_TAGGER_PYTHON names the Python to make
-# the venv with. It downloads with curl or wget.
+#   curl -fsSL https://github.com/shashankLM/media-tagger/releases/latest/download/install.sh | sh
+# and installs the newest release of MEDIA_TAGGER_REPO, a repository on GitHub: by default the
+# remote of the clone it runs from, else the GitHub repository. MEDIA_TAGGER_VERSION=0.2.0
+# installs that release instead, older or not. MEDIA_TAGGER_PYTHON names the Python to make the
+# venv with. It downloads with curl or wget.
+#
+# --local installs the clone it runs from instead, as a local build: its working tree with the
+# changes not yet committed, or with --local=REV a commit of it. The newest release can replace
+# a local build, as an update.
 #
 # It asks before changing anything, on the terminal even when it comes through a pipe. With no
 # terminal it takes each question's default; --yes answers yes to all of them.
 #
-# Usage: install.sh [--yes] [--uninstall]
+# Usage: install.sh [--yes] [--local[=REV]] [--uninstall]
 set -eu
 
 DEFAULT_REPO=https://github.com/shashankLM/media-tagger.git
-BRANCH=main
 
 case ${XDG_DATA_HOME:-} in
 /*) data_home=$XDG_DATA_HOME ;;
@@ -48,19 +52,28 @@ die() {
 }
 
 usage() {
-    say "usage: install.sh [--yes] [--uninstall]"
+    say "usage: install.sh [--yes] [--local[=REV]] [--uninstall]"
     say "Installs Media Tagger for you, without sudo, in $app_dir."
     say "  --yes        answer yes to every question"
+    say "  --local      install the clone this runs from, with changes not yet committed"
+    say "  --local=REV  install a commit of that clone, such as HEAD"
     say "  --uninstall  remove it; settings and tags stay"
 }
 
 main() {
     action=install_app
     assume_yes=0
+    local=0
+    rev=""
     for argument in "$@"; do
         case $argument in
         --uninstall) action=uninstall_app ;;
         -y | --yes) assume_yes=1 ;;
+        --local) local=1 ;;
+        --local=?*)
+            local=1
+            rev=${argument#--local=}
+            ;;
         -h | --help)
             usage
             return
@@ -102,50 +115,96 @@ nothing_changed() {
 
 install_app() {
     [ "$(id -u)" != 0 ] || die "run this as yourself, not as root: it installs for whoever runs it"
-    repo=${MEDIA_TAGGER_REPO:-$(here_remote || recorded repo || say "$DEFAULT_REPO")}
-    if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
+    if [ "$local" = 1 ]; then
+        clone=$(here_clone) ||
+            die "--local installs the clone this script is in, and it doesn't run from one"
+        command -v git >/dev/null 2>&1 || die "--local packs the clone with git, which is missing"
+    elif ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
         die "Media Tagger downloads with curl or wget, and neither is installed. Install one \
 of them, then run this again."
     fi
-    case $repo in
-    http://* | https://*) ;;
-    *) die "Media Tagger downloads from GitHub, and $repo isn't a web address. Set \
-MEDIA_TAGGER_REPO to the repository's address on GitHub." ;;
-    esac
-    if installed=$(installed_commit); then
-        ask "Media Tagger $installed is installed. Update it to the newest $BRANCH?" y ||
+    given=${MEDIA_TAGGER_REPO:-$(here_remote || recorded repo || say "$DEFAULT_REPO")}
+    repo=$(web_address "$given") || die "Media Tagger downloads from GitHub, and $given isn't a \
+web address. Set MEDIA_TAGGER_REPO to the repository's address on GitHub."
+    web=${repo%.git}
+    version=""
+    wanted="the newest Media Tagger"
+    origin="It comes from $web, and updates itself from the releases there."
+    if [ "$local" = 1 ]; then
+        wanted="a local build of $clone"
+        if [ -n "$rev" ]; then
+            origin="It is built from $rev, and the releases at $web can replace it."
+        else
+            origin="It is built from the files as they are, changes not yet committed included, \
+and the releases at $web can replace it."
+        fi
+    elif [ -n "${MEDIA_TAGGER_VERSION:-}" ]; then
+        version=$(release_version "$MEDIA_TAGGER_VERSION") ||
+            die "MEDIA_TAGGER_VERSION=$MEDIA_TAGGER_VERSION isn't a version, such as 0.2.0"
+        wanted="Media Tagger $version"
+    fi
+    if installed=$(installed_version); then
+        ask "Media Tagger $installed is installed. Install $wanted in its place?" y ||
             nothing_changed
     else
-        say "This installs Media Tagger for $(id -un), without sudo:"
+        say "This installs $wanted for $(id -un), without sudo:"
         say "  the app and a Python environment for it, in $app_dir"
         say "  the media-tagger command, in $bin_dir"
         say "  an entry in the app menu, with its icon"
-        say "It comes from $repo as a snapshot of $BRANCH, and updates itself from there."
+        say "$origin"
         ask "Install Media Tagger?" y || nothing_changed
     fi
+    if [ "$local" = 1 ]; then
+        pack_local
+        set -- --local "$commit"
+    else
+        if [ -z "$version" ]; then
+            version=$(newest_version) || die "couldn't find the newest release at $web/releases"
+        fi
+        fetch_release
+        set -- --version "$version"
+    fi
     make_venv
-    get_archive
+    install_files "$@"
     link_command
     "$program" --install-desktop
     report
 }
 
-# The repository the clone this script runs from came from, if it runs from one, as a web
-# address: a clone made over SSH names GitHub in a form downloads can't use. The install's own
-# snapshot isn't a clone, though git would answer for a repository around it, such as a home
-# kept in git.
-here_remote() {
+# The clone this script runs from, if it runs from one. The install's own copy of a release
+# isn't a clone, though git would answer for a repository around it, such as a home kept in git.
+here_clone() {
     case $0 in
     *install.sh) ;;
     *) return 1 ;;
     esac
     here=$(CDPATH='' cd -- "$(dirname -- "$0")/.." 2>/dev/null && pwd -P) || return 1
     [ -f "$here/src/media_tagger/__init__.py" ] && [ -e "$here/.git" ] || return 1
+    say "$here"
+}
+
+# The repository the clone this script runs from came from, if it runs from one and that is
+# on the web.
+here_remote() {
+    here=$(here_clone) || return 1
     remote=$(git -C "$here" remote get-url origin 2>/dev/null) || return 1
-    case $remote in
-    git@github.com:*) say "https://github.com/${remote#git@github.com:}" ;;
-    *) say "$remote" ;;
+    web_address "$remote"
+}
+
+# The repository $1 names, as a web address without credentials, if it has one: a clone made
+# over SSH names GitHub in a form downloads can't use, and a token mustn't reach the record.
+web_address() {
+    case $1 in
+    git@github.com:*) address=https://github.com/${1#git@github.com:} ;;
+    ssh://git@github.com/*) address=https://github.com/${1#ssh://git@github.com/} ;;
+    http://* | https://*) address=$1 ;;
+    *) return 1 ;;
     esac
+    rest=${address#*://}
+    case ${rest%%/*} in
+    *@*) address=${address%%://*}://${rest#*@} ;;
+    esac
+    say "$address"
 }
 
 # Prints the value of $1 in the install's record, if the install has one.
@@ -154,27 +213,78 @@ recorded() {
         "$record" "$1" 2>/dev/null
 }
 
-# Prints the commit installed, as the record has it.
-installed_commit() {
-    commit=$(recorded commit) || return 1
-    printf '%.7s\n' "$commit"
+# Prints the version installed, as the record has it.
+installed_version() {
+    number=$(recorded version) || return 1
+    if [ "$(recorded local)" = True ]; then
+        say "$number (local build)"
+    else
+        say "$number"
+    fi
 }
 
-# Downloads GitHub's archive of main and hands it to the updater in it, which installs it into
-# the venv and keeps its files in $source_dir, in place of whatever was there.
-get_archive() {
-    url=${repo%.git}/archive/refs/heads/$BRANCH.zip
-    say "Getting $BRANCH from $url"
+# Prints the version $1 names, as a version (0.2.0) or a release's tag (v0.2.0), if it is one.
+release_version() {
+    number=${1#v}
+    printf '%s\n' "$number" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' || return 1
+    say "$number"
+}
+
+# Prints the version of the newest release: GitHub sends releases/latest on to its page, or
+# to the list of releases when there is none, through a redirect more for a renamed repository.
+newest_version() {
+    if command -v curl >/dev/null 2>&1; then
+        page=$(curl -fsSL -o /dev/null -w '%{url_effective}' "$web/releases/latest") || return 1
+    else
+        page=$(wget -S -O /dev/null "$web/releases/latest" 2>&1 |
+            sed -n 's/^  *[Ll]ocation: *//p' | tr -d '\r' | tail -n 1)
+    fi
+    release_version "${page##*/}"
+}
+
+# Downloads GitHub's archive of release $version into $work.
+fetch_release() {
+    archive=$web/archive/refs/tags/v$version.zip
+    say "Getting Media Tagger $version from $archive"
     work=$(mktemp -d)
     trap 'rm -rf -- "$work"' EXIT
-    download "$url" "$work/source.zip" || die "couldn't download $url"
+    download "$archive" "$work/source.zip" || die "couldn't download $archive"
+}
+
+# Packs the clone's files into $work/source.zip as GitHub packs a release: the commit $rev
+# names, or else the working tree with the changes not yet committed and the new files git
+# doesn't ignore. Sets $commit to the commit they come from.
+pack_local() {
+    work=$(mktemp -d)
+    trap 'rm -rf -- "$work"' EXIT
+    commit=$(git -C "$clone" rev-parse --verify --quiet "${rev:-HEAD}^{commit}") ||
+        die "$clone has no commit ${rev:-yet}"
+    if [ -n "$rev" ]; then
+        tree=$commit
+    else
+        # In an index of its own, so that git's index and the working tree stay as they are.
+        GIT_INDEX_FILE=$work/index git -C "$clone" read-tree "$commit"
+        GIT_INDEX_FILE=$work/index git -C "$clone" add --all
+        tree=$(GIT_INDEX_FILE=$work/index git -C "$clone" write-tree)
+    fi
+    archive="the local build of $clone"
+    say "Packing $clone${rev:+ at $rev}"
+    git -C "$clone" archive --format=zip --prefix=media-tagger-local/ -o "$work/source.zip" "$tree"
+}
+
+# Hands $work/source.zip to the updater in it, which installs it into the venv and keeps its
+# files in $source_dir, in place of whatever was there; $@ goes to the updater too.
+install_files() {
     "$venv/bin/python" -I -m zipfile -e "$work/source.zip" "$work/files" ||
-        die "$url isn't a zip archive"
-    set -- "$work"/files/*/
-    [ $# = 1 ] && [ -d "$1" ] || die "$url should hold one folder, Media Tagger's files"
-    top=${1%/}
+        die "$archive isn't a zip archive"
+    top=""
+    for folder in "$work"/files/*; do
+        [ -z "$top" ] && [ -d "$folder" ] ||
+            die "$archive should hold one folder, Media Tagger's files"
+        top=$folder
+    done
     PYTHONPATH="$top/src" PYTHONDONTWRITEBYTECODE=1 \
-        "$venv/bin/python" -P -m media_tagger.update install-archive "$work/source.zip" "$repo"
+        "$venv/bin/python" -P -m media_tagger.update install-archive "$work/source.zip" "$repo" "$@"
 }
 
 # Downloads $1 to the file $2, with curl or else wget.
@@ -252,7 +362,7 @@ link_command() {
 
 report() {
     say ""
-    say "Media Tagger $(installed_commit) is installed."
+    say "Media Tagger $(installed_version) is installed."
     say "Start it from the app menu, or with: media-tagger"
     case ":$PATH:" in
     *":$bin_dir:"*) ;;

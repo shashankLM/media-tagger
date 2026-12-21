@@ -54,11 +54,14 @@ class Folded:
     annotations: dict[str, Annotation] = field(default_factory=dict)
     #: Lines that did not parse and were skipped.
     skipped: int = 0
+    #: A header says a newer Media Tagger wrote the log, in a format this one may misread.
+    newer: bool = False
 
 
 def fold(lines: Iterable[str]) -> Folded:
     state: dict[str, Annotation] = {}
     skipped = 0
+    newer = False
     for raw in lines:
         line = raw.strip()
         if not line:
@@ -69,7 +72,9 @@ def fold(lines: Iterable[str]) -> Folded:
             skipped += 1
             continue
         if isinstance(record, dict) and "format" in record:
-            continue  # a header, possibly mid-file after two logs were concatenated
+            # A header, possibly mid-file after two logs were concatenated.
+            newer = newer or _newer(record)
+            continue
         parsed = _parse(record)
         if parsed is None:
             skipped += 1
@@ -79,7 +84,7 @@ def fold(lines: Iterable[str]) -> Folded:
             state.pop(path, None)
         else:
             state[path] = annotation
-    return Folded(state, skipped)
+    return Folded(state, skipped, newer)
 
 
 def read(path: Path) -> Folded:
@@ -116,6 +121,12 @@ class TagLog:
             }
             lines.append(_dump(record))
         append_lines(self.path, lines)
+
+
+def _newer(header: dict[str, Any]) -> bool:
+    """Whether ``header`` starts a log of ours in a format newer than this code writes."""
+    version = header.get("version")
+    return header.get("format") == FORMAT and not (isinstance(version, int) and version <= VERSION)
 
 
 def _parse(record: Any) -> tuple[str, Annotation] | None:

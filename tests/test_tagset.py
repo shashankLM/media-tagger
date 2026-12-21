@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
 
-from media_tagger.core.tagset import PALETTE, TagSet, TagSetError, hotkey_for
+from media_tagger.core.tagset import PALETTE, VERSION, TagSet, TagSetError, hotkey_for
 
 
 def test_new_tags_get_slug_ids_and_palette_colours() -> None:
@@ -89,6 +90,14 @@ def test_a_broken_file_raises_tagset_error(tmp_path: Path, payload: str) -> None
     path = tmp_path / "tagset.json"
     path.write_text(payload, encoding="utf-8")
     with pytest.raises(TagSetError):
+        TagSet.load(path)
+
+
+def test_a_tag_set_a_newer_format_wrote_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / "tagset.json"
+    data = {**TagSet("Driving").to_json(), "version": VERSION + 1}
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(TagSetError, match="A newer Media Tagger made this tag set"):
         TagSet.load(path)
 
 

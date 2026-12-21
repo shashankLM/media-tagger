@@ -9,10 +9,6 @@ import sys
 from pathlib import Path
 
 from media_tagger import APP_ID, APP_NAME, __version__, desktop, update
-from media_tagger.ui.text import plural
-
-#: New commits listed by --update before "and N more".
-LISTED_COMMITS = 20
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -36,7 +32,8 @@ def _parser() -> argparse.ArgumentParser:
     commands.add_argument(
         "--update",
         action="store_true",
-        help="update this installation from the main branch it came from",
+        help="update this installation: the user install to the newest release, a checkout "
+        "to the newest main",
     )
     return parser
 
@@ -70,23 +67,18 @@ def _update() -> int:
     except update.UpdateError as error:
         print(f"{APP_ID}: {error}", file=sys.stderr)
         return 1
-    if status.up_to_date:
-        print(f"{APP_NAME} is up to date ({status.current[:7]}).")
+    print(update.summary(status))
+    if not status.available:
         return 0
-    print(f"{plural(len(status.commits), 'new commit')} on {update.BRANCH} at {status.remote}:")
-    for commit in status.commits[:LISTED_COMMITS]:
-        print(f"  {commit.short}  {commit.subject}")
-    if len(status.commits) > LISTED_COMMITS:
-        print(f"  … and {len(status.commits) - LISTED_COMMITS} more")
     if status.blocker:
         print(status.blocker, file=sys.stderr)
         return 1
     try:
-        latest = update.apply(status, quiet=False)
+        update.apply(status, quiet=False)
     except update.UpdateError as error:
         print(f"{APP_ID}: {error}", file=sys.stderr)
         return 1
-    print(f"Updated to {latest[:7]}. Restart {APP_NAME} to use it.")
+    print(f"Updated. Restart {APP_NAME} to use the new version.")
     return 0
 
 

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "media-tagger"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Tag images and videos at the file level from the keyboard; also a plain viewer."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -22,6 +22,9 @@ package = ["pyinstaller>=6.5"]
 
 [project.scripts]
 media-tagger = "media_tagger.app:main"
+
+[tool.setuptools.dynamic]
+version = {attr = "media_tagger.__version__"}
 
 [tool.setuptools.packages.find]
 where = ["src"]

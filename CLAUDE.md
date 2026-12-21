@@ -12,6 +12,9 @@ make lint                       # ruff check + format --check on src, tests, pac
 make bin && bin/media-tagger    # run this checkout
 python main.py                  # the same, with any Python that has PySide6
 make deb                        # dist/*.deb; slow, run it in the background
+make install                    # this checkout as your user install; REV=HEAD: its commit
+make install VERSION=0.1.0      # a release as your user install
+make release VERSION=0.2.0      # tag main, push it with the tag, publish (needs gh)
 ```
 
 The package is not installed in the env: pytest finds it through `pythonpath = ["src"]`.
@@ -26,7 +29,10 @@ modules that must never import Qt; a new Qt-free module goes on that list.
 - **Storage.** Nothing is written until the first edit, so viewing leaves no trace.
   `tags.jsonl` is append-only and folded last-line-wins; undo appends, never rewrites.
   Every whole-file write goes through `core/atomic.write_text_atomic`. A read-only media
-  folder falls back to `paths.data_dir() / "workspaces"`.
+  folder falls back to `paths.data_dir() / "workspaces"`. A log whose header names a newer
+  version opens read-only (`Folded.newer`), a newer tag set is refused, and the default tag
+  set isn't saved over a newer one: the user install can go back to an older release, which
+  mustn't misread or lose them.
 - **Tag root.** A folder inside one with tag data uses that data: `workspace.tag_root`
   finds the nearest at or above it. `Workspace.root` is that folder, which every key is
   relative to; `Workspace.folder` is the one opened, which the title, recent folders, crop
@@ -68,19 +74,18 @@ modules that must never import Qt; a new Qt-free module goes on that list.
   crash a later test.
 - `isolated_home` (autouse) points HOME and the XDG folders at a temp dir.
 - The install script's tests run it without a terminal, so its questions take their
-  defaults. A real install downloads Qt: try one by hand in a throwaway home, with HEAD
-  served where GitHub keeps its archive of main (git names the commit in the zip's comment,
-  as GitHub does). Updates need GitHub's API, which this doesn't serve.
+  defaults. A real install downloads Qt: try one by hand in a throwaway home, as a local
+  build of this checkout (`make install` does the same in your own home). Downloading a
+  release needs one on GitHub.
 
   ```bash
-  web=<dir>/web/o/media-tagger/archive/refs/heads && mkdir -p "$web"
-  git archive --format=zip --prefix=media-tagger-main/ -o "$web/main.zip" HEAD
-  python3 -m http.server -b 127.0.0.1 -d <dir>/web 8000 &
-  env -i HOME=<dir>/home PATH=/usr/bin:/bin \
-      MEDIA_TAGGER_REPO=http://127.0.0.1:8000/o/media-tagger sh scripts/install.sh
+  env -i HOME=<dir>/home PATH=/usr/bin:/bin PIP_CACHE_DIR=$HOME/.cache/pip \
+      sh scripts/install.sh --local
   ```
-- `tests/fake_github.py` stands in for GitHub on localhost (API under `/api/v3`, archives
-  that redirect like codeload), for the install and its updates.
+- `tests/fake_github.py` stands in for GitHub on localhost (API under `/api/v3`, releases,
+  tag archives that redirect like codeload), for the install and its updates.
+- `tests/test_release_script.py` runs `scripts/release.sh` on a clone whose GitHub origin
+  git sends to a bare repository (`url.<path>.insteadOf`), with a stand-in for gh.
 
 ## Packaging
 
@@ -88,21 +93,33 @@ modules that must never import Qt; a new Qt-free module goes on that list.
   `scripts/install-desktop.sh` write the menu entry for the installation that runs
   (`desktop.launch_command`). The bin/ launcher passes its path in `MEDIA_TAGGER_EXEC`,
   main.py its whole command line.
-- `scripts/install.sh` is the user install, without sudo: GitHub's snapshot of main at
+- `scripts/install.sh` is the user install, without sudo: a release's files at
   `update.install_source()` (the script repeats that path), a venv beside it,
   `~/.local/bin/media-tagger` and the menu entry. It never clones, even where git is
-  installed: it downloads GitHub's archive of main with curl or wget, and
-  `update.install_archive` installs it (git names the commit in a zip's comment). pip
-  builds a folder in place, so it gets a copy. The install writes
-  `<venv>/media-tagger-install.json` (`repo` and `commit`), which `update.detect()` reads
-  to tell how the app was installed. A record from a clone install names a `clone` instead
-  and reads as unrecorded; running the script again makes that install a snapshot.
+  installed: it finds the newest release through the `releases/latest` redirect (no API)
+  or takes `MEDIA_TAGGER_VERSION`, downloads the tag's archive with curl or wget, and
+  hands it to that release's own `update.install_archive` (git names the commit in a zip's
+  comment). So `install-archive ARCHIVE REPO [--version VERSION] [--local COMMIT]` must keep
+  working in every release. pip builds a folder in place, so it gets a copy. The install writes
+  `<venv>/media-tagger-install.json` (`repo`, `version`, `commit`; `local` for a local
+  build), which `update.detect()` reads to tell how the app was installed. A record from
+  before releases has no version: it reads as the version running, from its `repo` or its
+  clone's origin. Their script hands over `install CLONE`, which `update.install_clone` keeps.
+- `install.sh --local[=REV]` (`make install`) packs the clone it runs from with
+  `git archive`: the working tree through an index of its own, or a commit. The newest
+  release always counts as an update for a local build.
 - Updates ask GitHub's API, which allows 60 unauthenticated requests an hour: a check asks
-  for the newest sha, and compares only when it moved. Requests send only
-  `media-tagger/<version>` as the User-Agent.
-- `update.py` (Qt-free) is behind Help > Update and `--update`. A checkout only
-  fast-forwards and refuses to touch local work; the user install downloads the new
-  snapshot; the package and pip copies get the steps to follow by hand.
+  for `releases/latest`, a typed version for `releases/tags/vX`, one request each. Requests
+  send only `media-tagger/<version>` as the User-Agent.
+- `update.py` (Qt-free) is behind Help > Update and `--update`, which say whether there is
+  an update and never list versions. A checkout only fast-forwards and refuses
+  to touch local work; the user install moves to the newest release and never back by
+  itself, or installs the release the user types; the package and pip copies get the steps
+  to follow by hand.
+- `scripts/release.sh` (`make release VERSION=…`) makes a release: it sets `__version__`
+  (pyproject reads it from there), tags, pushes main and the tag atomically and publishes
+  with gh, attaching install.sh, which the README's one-liner downloads from the newest
+  release. A version must come after every release's, or `releases/latest` would go back.
 - `packaging/media-tagger.spec` keeps system libraries out of the PyInstaller bundle;
   `packaging/deb_depends.py` turns what the bundle loads into `Depends` with
   dpkg-shlibdeps. Bundling a system library (glibc's libmvec, OpenSSL) pins the package

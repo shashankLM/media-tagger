@@ -15,7 +15,8 @@ result arriving for anything but the latest request is dropped.
 (``ui.folder_lock``): the folder whose tags it uses, which for a folder inside a tagged
 folder is the tagged one. A window that finds it locked by another gets a read-only
 workspace: view-only is the user's own toggle or that, so the toggle can't lift it. Reload
-tries the lock again; switching folders or closing lets it go.
+tries the lock again; switching folders or closing lets it go. Tags a newer Media Tagger
+wrote open read-only too, since this version may misread them.
 """
 
 from __future__ import annotations
@@ -579,7 +580,7 @@ class MainWindow(QMainWindow):
         self._refresh_title()
         self._apply_view_only()
         if workspace.read_only:
-            notes.append(self._held_elsewhere_note())
+            notes.append(self._read_only_note())
         elif opened.lock_error:
             notes.append(f"Couldn't guard this folder against a second window: {opened.lock_error}")
         if not isinstance(QApplication.focusWidget(), QLineEdit):
@@ -593,13 +594,27 @@ class MainWindow(QMainWindow):
         self._folder_lock = lock
 
     @property
-    def _held_elsewhere(self) -> bool:
+    def _read_only(self) -> bool:
         return self._workspace is not None and self._workspace.read_only
 
     @property
     def _view_only(self) -> bool:
-        """No tagging: the user's own choice, or another window edits this folder."""
-        return self._locked or self._held_elsewhere
+        """No tagging: the user's own choice, another window edits this folder, or a newer
+        Media Tagger wrote its tags."""
+        return self._locked or self._read_only
+
+    @property
+    def _newer_tags(self) -> bool:
+        return self._workspace is not None and self._workspace.newer
+
+    def _read_only_note(self) -> str:
+        """Why the workspace refuses edits, which the user's toggle can't lift."""
+        if self._newer_tags:
+            return (
+                f"A newer {APP_NAME} wrote these tags, so this window is view-only. Update "
+                f"{APP_NAME} to edit them."
+            )
+        return self._held_elsewhere_note()
 
     def _held_elsewhere_note(self) -> str:
         keys = self.commands["reload"].shortcut().toString(QKeySequence.SequenceFormat.NativeText)
@@ -899,14 +914,17 @@ class MainWindow(QMainWindow):
     def _set_locked(self, locked: bool) -> None:
         self._locked = locked
         self._apply_view_only()
-        if not locked and self._held_elsewhere:
-            self._status.say(self._held_elsewhere_note())
+        if not locked and self._read_only:
+            self._status.say(self._read_only_note())
         else:
             self._canvas.toast("View only: tagging is locked" if locked else "Tagging unlocked")
 
     def _apply_view_only(self) -> None:
         view_only = self._view_only
-        self._status.set_locked(view_only, "open in another window" if self._held_elsewhere else "")
+        why = ""
+        if self._read_only:
+            why = "tags from a newer version" if self._newer_tags else "open in another window"
+        self._status.set_locked(view_only, why)
         self._tags.set_editable(not view_only)
         self._update_actions()
         self._refresh_tag_panel()
