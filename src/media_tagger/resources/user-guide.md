@@ -265,14 +265,18 @@ the record of who tagged what, and when, is kept.
 
 ## Update
 
-Help > Update Media Tagger… looks for new versions on the main branch, lists what
-changed, updates when you say so, and offers to restart. `media-tagger --update` does the
-same from a terminal. What it does depends on how Media Tagger was installed:
+Help > Update Media Tagger… checks for an update when it opens and says whether there is
+one. Update to latest installs it, and the app offers to restart. `media-tagger --update`
+does the same from a terminal. What it updates to depends on how Media Tagger was
+installed:
 
-- **With the install script:** it updates itself.
-- **From a git checkout:** it moves the checkout forward to the newest main. It leaves
-  alone a checkout with changes or commits of its own, or on another branch, and says
-  why.
+- **With the install script:** the newest release. It never goes back by itself: to
+  install a particular release, an older one too, choose Specific version… and type it,
+  such as `0.1.0`. Tags a newer version wrote open view-only in an older one, so going
+  back changes none of them. A local build, installed from a git checkout with
+  `make install`, says so, and Update to latest puts the newest release in its place.
+- **From a git checkout:** the newest main. It leaves alone a checkout with changes or
+  commits of its own, or on another branch, and says why.
 - **As a system package or a pip copy:** it shows the steps to update by hand.
 
 ## Reset
