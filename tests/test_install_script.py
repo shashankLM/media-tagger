@@ -286,6 +286,106 @@ def test_what_cant_be_installed_changes_nothing(
     assert not update.install_source().parent.exists()
 
 
+def _git(repo: Path, *args: str) -> str:
+    result = subprocess.run(
+        ["git", "-C", str(repo), *args], capture_output=True, text=True, check=True
+    )
+    return result.stdout.strip()
+
+
+@pytest.fixture
+def clone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A clone of Media Tagger 0.3.0 whose origin is on GitHub."""
+    for role in ("AUTHOR", "COMMITTER"):
+        monkeypatch.setenv(f"GIT_{role}_NAME", "Tester")
+        monkeypatch.setenv(f"GIT_{role}_EMAIL", "tester@example.com")
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    clone = tmp_path / "clone"
+    files = {**_app_files("0.3.0"), ".gitignore": "scratch/\n"}
+    for name, content in files.items():
+        path = clone / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content.encode() if isinstance(content, str) else content)
+    (clone / "scripts" / "install.sh").chmod(0o755)
+    subprocess.run(["git", "init", "--quiet", str(clone)], check=True)
+    _git(clone, "add", "--all")
+    _git(clone, "commit", "--quiet", "--message", "0.3.0")
+    _git(clone, "remote", "add", "origin", "https://github.com/someone/media-tagger.git")
+    return clone.resolve()
+
+
+def _local_build(commit: str) -> Installation:
+    repo = "https://github.com/someone/media-tagger.git"
+    return Installation(
+        Method.USER_INSTALL, installed=commit, repo=repo, version="0.3.0", local=True
+    )
+
+
+def test_local_installs_the_clone_as_it_is_and_leaves_the_clone_alone(clone: Path) -> None:
+    venv = _venv_with_pip_stand_in()
+    head = _git(clone, "rev-parse", "HEAD")
+    (clone / "pyproject.toml").write_text("# changed, not committed\n", encoding="utf-8")
+    (clone / "NOTES.md").write_text("new, not added\n", encoding="utf-8")
+    (clone / "scratch").mkdir()
+    (clone / "scratch" / "ignored.txt").write_text("ignored\n", encoding="utf-8")
+    before = _git(clone, "status", "--porcelain", "--untracked-files=all")
+    result = _run("--local", script=clone / "scripts" / "install.sh")
+    assert result.returncode == 0, result.stderr
+    assert f"This installs a local build of {clone} for" in result.stdout
+    assert "changes not yet committed included" in result.stdout
+    assert "Media Tagger 0.3.0 (local build) is installed." in result.stdout
+    assert update.read_record(venv) == _local_build(head)
+    source = update.install_source()
+    assert (source / "pyproject.toml").read_text() == "# changed, not committed\n"
+    assert (source / "NOTES.md").is_file()
+    assert os.access(source / "scripts" / "install.sh", os.X_OK)
+    assert not (source / "scratch").exists() and not (source / ".git").exists()
+    assert _git(clone, "status", "--porcelain", "--untracked-files=all") == before
+
+
+def test_local_with_a_commit_installs_that_commit_alone(clone: Path) -> None:
+    venv = _venv_with_pip_stand_in()
+    head = _git(clone, "rev-parse", "HEAD")
+    (clone / "pyproject.toml").write_text("# changed, not committed\n", encoding="utf-8")
+    result = _run("--local=HEAD", script=clone / "scripts" / "install.sh")
+    assert result.returncode == 0, result.stderr
+    assert "It is built from HEAD, and the releases at" in result.stdout
+    assert (update.install_source() / "pyproject.toml").read_text() == "# 0.3.0\n"
+    assert update.read_record(venv) == _local_build(head)
+
+
+def test_local_wants_a_clone_and_a_commit_it_has(clone: Path) -> None:
+    result = _run("--local", piped=True)
+    assert result.returncode == 1
+    assert "--local installs the clone this script is in, and it doesn't run" in result.stderr
+    result = _run("--local=nowhere", script=clone / "scripts" / "install.sh")
+    assert result.returncode == 1
+    assert f"{clone} has no commit nowhere" in result.stderr
+    assert not update.install_source().parent.exists()
+    assert _run("--local=", script=clone / "scripts" / "install.sh").returncode == 2
+
+
+@pytest.mark.skipif(shutil.which("make") is None, reason="make reads the Makefile")
+@pytest.mark.parametrize(
+    ("variables", "command"),
+    [
+        ([], "MEDIA_TAGGER_VERSION= sh scripts/install.sh --local"),
+        (["REV=HEAD"], "MEDIA_TAGGER_VERSION= sh scripts/install.sh --local=HEAD"),
+        (["VERSION=0.2.0"], "MEDIA_TAGGER_VERSION=0.2.0 sh scripts/install.sh"),
+    ],
+)
+def test_make_install_installs_the_checkout_a_commit_of_it_or_a_release(
+    variables: list[str], command: str
+) -> None:
+    result = subprocess.run(
+        ["make", "--no-print-directory", "-n", "-C", str(ROOT), "install", *variables],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert result.stdout.strip() == command
+
+
 def test_running_it_again_puts_a_release_in_place_of_an_install_from_before_releases(
     github: FakeGitHub,
 ) -> None:

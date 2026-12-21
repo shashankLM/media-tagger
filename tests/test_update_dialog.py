@@ -224,6 +224,17 @@ def test_the_user_install_can_name_a_release_while_an_update_waits(
     assert "0.3.0" not in _texts(dialog)
 
 
+def test_a_local_build_says_so_and_offers_the_newest_release(
+    qtbot: QtBot, dialog: UpdateDialog, updater: Updater
+) -> None:
+    updater.installation = replace(USER, local=True)
+    updater.status = Status(updater.installation, "0.2.0", "0.2.0", available=True)
+    dialog.start()
+    qtbot.waitUntil(dialog.update_button.isVisible)
+    assert dialog.message.text() == "This is a local build."
+    assert dialog.version_button.isVisible()
+
+
 def test_a_checkout_offers_no_version_by_name(
     qtbot: QtBot, dialog: UpdateDialog, updater: Updater
 ) -> None:

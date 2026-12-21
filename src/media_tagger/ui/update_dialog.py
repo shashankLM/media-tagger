@@ -204,13 +204,10 @@ class UpdateDialog(QDialog):
     def _show_status(self, status: update.Status, *, note: str = "") -> None:
         self._status = status
         named = status.installation.method is update.Method.USER_INSTALL
-        if not status.available:
-            self._show(f"{APP_NAME} is up to date.", note=note, can_name=named)
-            return
         self._show(
-            "An update is available.",
+            update.summary(status),
             note=note or status.blocker,
-            can_update=not status.blocker,
+            can_update=status.available and not status.blocker,
             can_name=named,
         )
 

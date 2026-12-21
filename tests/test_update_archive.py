@@ -127,6 +127,18 @@ def test_an_install_from_before_releases_is_sent_to_the_install_script(
         update.check(installation)
 
 
+@pytest.mark.usefixtures("in_site_packages")
+def test_a_record_whose_local_mark_is_no_yes_or_no_reads_as_unrecorded(venv: Path) -> None:
+    repo = "https://github.com/someone/media-tagger.git"
+    record = {"repo": repo, "version": "0.1.0", "commit": "a" * 40, "local": False}
+    (venv / update.RECORD_NAME).write_text(json.dumps(record), encoding="utf-8")
+    assert update.detect() == Installation(
+        Method.USER_INSTALL, installed="a" * 40, repo=repo, version="0.1.0"
+    )
+    (venv / update.RECORD_NAME).write_text(json.dumps({**record, "local": "yes"}))
+    assert update.detect() == Installation(Method.USER_INSTALL)
+
+
 def _without_comment(archive: Path) -> None:
     with zipfile.ZipFile(archive, "a") as files:
         files.comment = b""
@@ -452,6 +464,55 @@ def test_the_install_archive_command_reports_what_it_installed(
     assert capsys.readouterr().out == f"Installed Media Tagger 0.1.0 from {github.repo}\n"
     assert update.main(["install-archive", str(tmp_path / "missing.zip"), github.repo]) == 1
     assert "Couldn't unpack missing.zip" in capsys.readouterr().err
+
+
+def test_a_local_build_is_recorded_so_and_the_newest_release_replaces_it(
+    github: FakeGitHub,
+    tmp_path: Path,
+    venv: Path,
+    pip: list[dict[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    release = github.release("0.1.0", FIRST)
+    archive = github.save_archive(github.publish("work", FIRST), tmp_path / "local.zip")
+    _without_comment(archive)
+    commit = "d" * 40
+    assert update.install_archive(archive, github.repo, local=commit) == "0.1.0"
+    local = update.read_record(venv)
+    assert local == Installation(
+        Method.USER_INSTALL, installed=commit, repo=github.repo, version="0.1.0", local=True
+    )
+    status = update.check(local)
+    assert (status.target, status.available) == ("0.1.0", True)
+    assert update.summary(status) == "This is a local build."
+    monkeypatch.setattr(update, "detect", lambda: local)
+    assert app.main(["--update"]) == 0
+    assert capsys.readouterr().out == (
+        "Checking for updates…\n"
+        "This is a local build.\n"
+        "Updated. Restart Media Tagger to use the new version.\n"
+    )
+    released = update.read_record(venv)
+    assert released == replace(local, installed=release, local=False)
+    assert update.summary(update.check(released)) == "Media Tagger is up to date."
+    assert '"local"' not in (venv / update.RECORD_NAME).read_text(encoding="utf-8")
+
+
+def test_the_install_archive_command_installs_a_local_build(
+    github: FakeGitHub,
+    tmp_path: Path,
+    venv: Path,
+    pip: list[dict[str, str]],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    archive = github.save_archive(github.publish("work", FIRST), tmp_path / "local.zip")
+    _without_comment(archive)
+    command = ["install-archive", str(archive), github.repo, "--local"]
+    assert update.main([*command, "e" * 40]) == 0
+    assert capsys.readouterr().out == "Installed a local build of Media Tagger 0.1.0\n"
+    assert update.main([*command, "HEAD"]) == 1
+    assert "HEAD isn't the id of a commit" in capsys.readouterr().err
 
 
 def test_the_install_command_runs_from_the_downloaded_files(tmp_path: Path) -> None:

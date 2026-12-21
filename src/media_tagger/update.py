@@ -7,7 +7,8 @@ How depends on how Media Tagger runs:
   release is the newest, and that release is installed into the venv; it never goes back
   to an older one by itself. A record beside the venv's ``pyvenv.cfg`` says which repository
   the releases come from and which version is installed, so an update that failed halfway
-  shows up as not done.
+  shows up as not done. A local build of a clone (``make install``) is installed the same
+  way, and the newest release can replace it.
 - **A checkout** (``python main.py``, ``bin/media-tagger``, ``pip install -e``) moves to the
   remote's main only forward. A checkout on another branch, with uncommitted changes or with
   commits of its own holds someone's work, so it is left alone and the reason given.
@@ -90,6 +91,8 @@ class Installation:
     repo: str | None = None
     #: The release the user install runs.
     version: str | None = None
+    #: The user install is a local build of a clone, not a release.
+    local: bool = False
 
     @property
     def updates_itself(self) -> bool:
@@ -138,21 +141,26 @@ def read_record(prefix: Path) -> Installation | None:
     try:
         record = json.loads((prefix / RECORD_NAME).read_text(encoding="utf-8"))
         repo, version, commit = record["repo"], record["version"], record["commit"]
+        local = record.get("local", False)
     except (OSError, ValueError, KeyError, TypeError):
         return None
     if not (isinstance(repo, str) and repo and isinstance(commit, str) and commit):
         return None
-    if not (isinstance(version, str) and _VERSION.fullmatch(version)):
+    if not (isinstance(version, str) and _VERSION.fullmatch(version) and isinstance(local, bool)):
         return None
-    return Installation(Method.USER_INSTALL, installed=commit, repo=repo, version=version)
+    return Installation(
+        Method.USER_INSTALL, installed=commit, repo=repo, version=version, local=local
+    )
 
 
 def write_record(prefix: Path, installation: Installation) -> None:
-    record = {
+    record: dict[str, object] = {
         "repo": installation.repo,
         "version": installation.version,
         "commit": installation.installed,
     }
+    if installation.local:
+        record["local"] = True
     write_text_atomic(prefix / RECORD_NAME, json.dumps(record, indent=2) + "\n")
 
 
@@ -204,6 +212,13 @@ def check(installation: Installation) -> Status:
     return Status(installation, head, target, available, blocker)
 
 
+def summary(status: Status) -> str:
+    """What ``status`` comes to, in a line for the user: never which versions there are."""
+    if status.installation.local:
+        return "This is a local build."
+    return "An update is available." if status.available else f"{APP_NAME} is up to date."
+
+
 def find_release(installation: Installation, typed: str) -> Status | None:
     """The update to the release ``typed`` names, such as 0.2.0 or v0.2.0, even an older one or
     the one installed; None when no release has exactly that version.
@@ -251,18 +266,26 @@ def download(repo: str, version: str, *, quiet: bool = False) -> str:
 
 
 def install_archive(
-    archive: Path, repo: str, *, version: str | None = None, quiet: bool = False
+    archive: Path,
+    repo: str,
+    *,
+    version: str | None = None,
+    local: str | None = None,
+    quiet: bool = False,
 ) -> str:
     """Install GitHub's archive of a release of ``repo`` into this venv, and record it.
 
     GitHub makes archives with git, which names the commit in the zip's comment; the version
-    is the one the files say, which must be ``version`` when that is given. The files then
-    become the user install's own copy, in place of the one before, and keep the install
-    script for --uninstall. Returns the version.
+    is the one the files say, which must be ``version`` when that is given. ``local`` makes it
+    a local build instead, packed from that commit of a clone or from a working tree on it.
+    The files then become the user install's own copy, in place of the one before, and keep
+    the install script for --uninstall. Returns the version.
     """
     _require_venv()
+    if local is not None and not _SHA.fullmatch(local):
+        raise UpdateError(f"{local} isn't the id of a commit.")
     with tempfile.TemporaryDirectory(prefix=f"{APP_ID}-") as temp:
-        commit, files = _unpack(archive, Path(temp) / "unpacked")
+        commit, files = _unpack(archive, Path(temp) / "unpacked", local)
         found = _version_of(files, archive)
         if version is not None and found != version:
             raise UpdateError(f"The archive of {APP_NAME} {version} holds {found} instead.")
@@ -270,13 +293,15 @@ def install_archive(
         shutil.copytree(files, build)
         _pip_install(build, quiet=quiet)
         _replace(install_source(), files)
-    installed = Installation(Method.USER_INSTALL, installed=commit, repo=repo, version=found)
+    installed = Installation(
+        Method.USER_INSTALL, installed=commit, repo=repo, version=found, local=local is not None
+    )
     write_record(Path(sys.prefix), installed)
     return found
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """The step scripts/install.sh hands over: ``install-archive ARCHIVE REPO``.
+    """The step scripts/install.sh hands over: ``install-archive ARCHIVE REPO [--local COMMIT]``.
 
     Every release must take this command as it is: the newest install script hands the
     archive of any release, even an older one, to that release's own updater.
@@ -292,13 +317,22 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     archive_command.add_argument("archive", type=Path)
     archive_command.add_argument("repo")
+    archive_command.add_argument(
+        "--local",
+        metavar="COMMIT",
+        help="ARCHIVE is a local build of a clone at COMMIT, not a release; updates still "
+        "come from REPO's releases",
+    )
     args = parser.parse_args(argv)
     try:
-        version = install_archive(args.archive, args.repo)
+        version = install_archive(args.archive, args.repo, local=args.local)
     except UpdateError as error:
         print(f"{APP_ID}: {error}", file=sys.stderr)
         return 1
-    print(f"Installed {APP_NAME} {version} from {args.repo}")
+    if args.local is None:
+        print(f"Installed {APP_NAME} {version} from {args.repo}")
+    else:
+        print(f"Installed a local build of {APP_NAME} {version}")
     return 0
 
 
@@ -362,7 +396,8 @@ def _check_release(installation: Installation) -> Status:
     if not answer:
         raise UpdateError(f"GitHub has no release of {slug}.")
     latest = _released_version(answer, slug)
-    return Status(installation, current, latest, _order(latest) > _order(current))
+    newer = _order(latest) > _order(current)
+    return Status(installation, current, latest, installation.local or newer)
 
 
 def _released_version(answer: bytes, slug: str) -> str:
@@ -442,13 +477,15 @@ def _refusal(error: urllib.error.HTTPError) -> str:
     return message.split(". ")[0] if isinstance(message, str) and message else str(error.reason)
 
 
-def _unpack(archive: Path, target: Path) -> tuple[str, Path]:
-    """Unpack ``archive`` into ``target``: the commit it names, and its one folder."""
+def _unpack(archive: Path, target: Path, commit: str | None = None) -> tuple[str, Path]:
+    """Unpack ``archive`` into ``target``: the commit it holds, which its comment names unless
+    ``commit`` says, and its one folder."""
     try:
         with zipfile.ZipFile(archive) as files:
-            commit = files.comment.decode("ascii", "replace").strip()
-            if not _SHA.fullmatch(commit):
-                raise UpdateError(f"{archive.name} doesn't say which commit it holds.")
+            if commit is None:
+                commit = files.comment.decode("ascii", "replace").strip()
+                if not _SHA.fullmatch(commit):
+                    raise UpdateError(f"{archive.name} doesn't say which commit it holds.")
             files.extractall(target)
             for info in files.infolist():
                 path = (target / info.filename).resolve()

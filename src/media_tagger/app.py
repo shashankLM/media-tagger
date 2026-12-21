@@ -67,10 +67,9 @@ def _update() -> int:
     except update.UpdateError as error:
         print(f"{APP_ID}: {error}", file=sys.stderr)
         return 1
+    print(update.summary(status))
     if not status.available:
-        print(f"{APP_NAME} is up to date.")
         return 0
-    print("An update is available.")
     if status.blocker:
         print(status.blocker, file=sys.stderr)
         return 1
