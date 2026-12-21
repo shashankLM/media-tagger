@@ -135,14 +135,17 @@ def install_source() -> Path:
 def read_record(prefix: Path) -> Installation | None:
     """The user install recorded in ``prefix``, if its record is readable.
 
-    An install from before releases recorded a git clone, or a commit of main, and no
-    version: it reads as unrecorded, and the install script puts a release in its place.
+    An install from before releases recorded a commit of main and the repository, or the clone
+    it came from, but no version. Its updater installs the newest main and then restarts, so
+    the version that reads its record is the one installed.
     """
     try:
         record = json.loads((prefix / RECORD_NAME).read_text(encoding="utf-8"))
-        repo, version, commit = record["repo"], record["version"], record["commit"]
-        local = record.get("local", False)
-    except (OSError, ValueError, KeyError, TypeError):
+        commit, local = record["commit"], record.get("local", False)
+        version, repo = record.get("version", __version__), record.get("repo")
+        if "version" not in record and repo is None:
+            repo = _origin_of(Path(record["clone"]))
+    except (OSError, ValueError, KeyError, TypeError, UpdateError):
         return None
     if not (isinstance(repo, str) and repo and isinstance(commit, str) and commit):
         return None
@@ -265,6 +268,20 @@ def download(repo: str, version: str, *, quiet: bool = False) -> str:
         return install_archive(archive, repo, version=version, quiet=quiet)
 
 
+def install_clone(clone: Path, *, quiet: bool = False) -> str:
+    """Install the commit ``clone`` has checked out, as an install script from before releases
+    asks once it has moved its clone to the newest main; returns the version. The clone gives
+    way to a copy of the files, as a release's do."""
+    clone = clone.resolve()
+    repo = _origin_of(clone)
+    with tempfile.TemporaryDirectory(prefix=f"{APP_ID}-") as temp:
+        archive = Path(temp) / "source.zip"
+        failure = f"Couldn't pack the files of {clone}"
+        pack = ["archive", "--format=zip", f"--prefix={APP_ID}/", f"--output={archive}", "HEAD"]
+        _git(clone, *pack, failure=failure)
+        return install_archive(archive, repo, quiet=quiet)
+
+
 def install_archive(
     archive: Path,
     repo: str,
@@ -327,7 +344,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="ARCHIVE is a local build of a clone at COMMIT, not a release; updates still "
         "come from REPO's releases",
     )
+    clone_command = commands.add_parser(
+        "install", help="install CLONE's HEAD: the step install scripts from before releases take"
+    )
+    clone_command.add_argument("clone", type=Path)
     args = parser.parse_args(argv)
+    if args.command == "install":
+        try:
+            version = install_clone(args.clone)
+        except UpdateError as error:
+            print(f"{APP_ID}: {error}", file=sys.stderr)
+            return 1
+        print(f"Installed {APP_NAME} {version}")
+        return 0
     try:
         version = install_archive(args.archive, args.repo, version=args.version, local=args.local)
     except UpdateError as error:
@@ -377,6 +406,27 @@ def _require_work_tree(path: Path) -> None:
     top = _git(path, "rev-parse", "--show-toplevel", failure=f"{path} isn't a git clone")
     if Path(top).resolve() != path.resolve():
         raise UpdateError(f"{path} isn't a git clone: it is inside {top}")
+
+
+def _origin_of(clone: Path) -> str:
+    """The web address of the repository ``clone`` came from."""
+    remote = _git(clone, "remote", "get-url", REMOTE, failure=f"{clone} has no {REMOTE}")
+    address = _web_address(remote)
+    if address is None:
+        raise UpdateError(f"{clone} came from {remote}, which isn't a web address.")
+    return address
+
+
+def _web_address(address: str) -> str | None:
+    """The repository ``address`` names, as a web address without credentials, if it has one:
+    a clone made over SSH names GitHub in a form downloads can't use."""
+    for ssh in ("git@github.com:", "ssh://git@github.com/"):
+        if address.startswith(ssh):
+            address = "https://github.com/" + address.removeprefix(ssh)
+    url = urllib.parse.urlsplit(address)
+    if url.scheme not in ("http", "https") or not url.netloc:
+        return None
+    return urllib.parse.urlunsplit(url._replace(netloc=url.netloc.rpartition("@")[2]))
 
 
 def _unrecorded() -> str:

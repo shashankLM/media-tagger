@@ -111,13 +111,12 @@ def test_the_user_install_is_known_by_its_record(
     "record",
     [
         {"clone": "/home/someone/.local/share/media-tagger/source", "commit": "a" * 40},
-        {"repo": "https://github.com/someone/media-tagger.git", "commit": "a" * 40},
         {"repo": "https://github.com/someone/media-tagger.git", "commit": "a", "version": "1"},
         {"repo": "https://github.com/someone/media-tagger.git", "commit": "a", "version": "٠.١.٠"},
     ],
-    ids=["clone", "commit of main", "not a version", "not ASCII digits"],
+    ids=["clone gone", "not a version", "not ASCII digits"],
 )
-def test_an_install_from_before_releases_is_sent_to_the_install_script(
+def test_a_record_that_doesnt_say_enough_sends_the_user_to_the_install_script(
     venv: Path, record: dict[str, str]
 ) -> None:
     (venv / update.RECORD_NAME).write_text(json.dumps(record), encoding="utf-8")
@@ -147,6 +146,93 @@ def test_credentials_in_the_recorded_repository_stay_out_of_its_addresses(
     with_token = replace(installed, repo=github.repo.replace("http://", "http://me:ghp_secret@"))
     status = update.check(with_token)
     assert (status.target, status.available) == ("0.2.0", True)
+
+
+def _clone(path: Path, origin: str, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Make ``path`` a clone of the first release that came from ``origin``; returns HEAD."""
+    for role in ("AUTHOR", "COMMITTER"):
+        monkeypatch.setenv(f"GIT_{role}_NAME", "Tester")
+        monkeypatch.setenv(f"GIT_{role}_EMAIL", "tester@example.com")
+    for name, content in FIRST.items():
+        (path / name).parent.mkdir(parents=True, exist_ok=True)
+        (path / name).write_text(content, encoding="utf-8")
+    for args in (["init", "--quiet"], ["add", "--all"], ["commit", "--quiet", "-m", "0.1.0"]):
+        subprocess.run(["git", "-C", str(path), *args], check=True)
+    subprocess.run(["git", "-C", str(path), "remote", "add", "origin", origin], check=True)
+    head = ["git", "-C", str(path), "rev-parse", "HEAD"]
+    return subprocess.run(head, capture_output=True, text=True, check=True).stdout.strip()
+
+
+@pytest.mark.usefixtures("in_site_packages")
+def test_an_install_from_before_releases_reads_as_the_version_running_it(
+    github: FakeGitHub, tmp_path: Path, venv: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its updater installed the newest main, then restarted into this version."""
+    github.release(__version__, _release(__version__))
+    record = {"repo": github.repo, "commit": "a" * 40}
+    (venv / update.RECORD_NAME).write_text(json.dumps(record), encoding="utf-8")
+    from_archive = update.detect()
+    assert from_archive == Installation(
+        Method.USER_INSTALL, installed="a" * 40, repo=github.repo, version=__version__
+    )
+    assert update.summary(update.check(from_archive)) == "Media Tagger is up to date."
+
+
+@pytest.mark.usefixtures("in_site_packages")
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "git@github.com:someone/media-tagger.git",
+        "ssh://git@github.com/someone/media-tagger.git",
+        "https://me:ghp_secret@github.com/someone/media-tagger.git",
+    ],
+    ids=["scp", "ssh", "credentials"],
+)
+def test_a_clone_install_from_before_releases_takes_the_clones_origin(
+    tmp_path: Path, venv: Path, monkeypatch: pytest.MonkeyPatch, origin: str
+) -> None:
+    clone = tmp_path / "source"
+    _clone(clone, origin, monkeypatch)
+    record = {"clone": str(clone), "commit": "b" * 40}
+    (venv / update.RECORD_NAME).write_text(json.dumps(record), encoding="utf-8")
+    repo = "https://github.com/someone/media-tagger.git"
+    assert update.detect() == Installation(
+        Method.USER_INSTALL, installed="b" * 40, repo=repo, version=__version__
+    )
+
+
+def test_an_install_script_from_before_releases_hands_its_clone_over(
+    venv: Path,
+    pip: list[dict[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """It moves its clone to the newest main, then hands over ``install CLONE``."""
+    source = update.install_source()
+    head = _clone(source, "https://me:ghp_secret@github.com/someone/media-tagger.git", monkeypatch)
+    assert update.main(["install", str(source)]) == 0
+    assert capsys.readouterr().out == "Installed Media Tagger 0.1.0\n"
+    repo = "https://github.com/someone/media-tagger.git"
+    assert update.read_record(venv) == Installation(
+        Method.USER_INSTALL, installed=head, repo=repo, version="0.1.0"
+    )
+    assert pip == [FIRST] and _files(source) == FIRST
+
+
+def test_a_clone_from_an_address_downloads_cant_use_isnt_installed(
+    tmp_path: Path,
+    venv: Path,
+    pip: list[dict[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    clone = tmp_path / "clone"
+    _clone(clone, "git@github-work:someone/media-tagger.git", monkeypatch)
+    assert update.main(["install", str(clone)]) == 1
+    assert "came from git@github-work:someone/media-tagger.git, which isn't a web address" in (
+        capsys.readouterr().err
+    )
+    assert pip == [] and update.read_record(venv) is None
 
 
 def _without_comment(archive: Path) -> None:

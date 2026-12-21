@@ -102,8 +102,8 @@ modules that must never import Qt; a new Qt-free module goes on that list.
   working in every release. pip builds a folder in place, so it gets a copy. The install writes
   `<venv>/media-tagger-install.json` (`repo`, `version`, `commit`; `local` for a local
   build), which `update.detect()` reads to tell how the app was installed. A record from
-  before releases has no version and reads as unrecorded; running the script again repairs
-  that install.
+  before releases has no version: it reads as the version running, from its `repo` or its
+  clone's origin. Their script hands over `install CLONE`, which `update.install_clone` keeps.
 - `install.sh --local[=REV]` (`make install`) packs the clone it runs from with
   `git archive`: the working tree through an index of its own, or a commit. The newest
   release always counts as an update for a local build.
