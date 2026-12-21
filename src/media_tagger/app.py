@@ -36,7 +36,7 @@ def _parser() -> argparse.ArgumentParser:
     commands.add_argument(
         "--update",
         action="store_true",
-        help="update this installation from the main branch of its git remote",
+        help="update this installation from the main branch it came from",
     )
     return parser
 

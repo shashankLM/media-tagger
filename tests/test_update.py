@@ -1,12 +1,11 @@
-"""Updating from origin's main, against real git repositories.
+"""Updating a checkout from origin's main, against real git repositories, and what the
+installations that can't update themselves say instead.
 
-Origin is a bare repository in a temp folder, so nothing here needs the network. pip is
-stood in for, except where its own handling is what the test is about.
+Origin is a bare repository in a temp folder, so nothing here needs the network.
 """
 
 from __future__ import annotations
 
-import os
 import re
 import shutil
 import subprocess
@@ -81,31 +80,8 @@ def checkout(remote: Remote, tmp_path: Path) -> Installation:
     return Installation(Method.CHECKOUT, remote.clone(tmp_path / "checkout"))
 
 
-@pytest.fixture
-def user_install(remote: Remote, venv: Path, pip: list[dict[str, str]]) -> Installation:
-    clone = remote.clone(update.install_clone())
-    update.install(clone)
-    installation = update.read_record(venv)
-    assert installation is not None
-    return installation
-
-
 def test_this_checkout_runs_as_a_checkout() -> None:
     assert update.detect() == Installation(Method.CHECKOUT, ROOT)
-
-
-def test_the_user_install_is_known_by_its_record(
-    tmp_path: Path, venv: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(update, "PACKAGE_DIR", tmp_path / "site-packages" / "media_tagger")
-    assert update.detect() == Installation(Method.OTHER)
-    recorded = Installation(Method.USER_INSTALL, tmp_path / "clone", "abc1234")
-    update.write_record(venv, recorded)
-    assert update.detect() == recorded
-    (venv / update.RECORD_NAME).write_text("{not json", encoding="utf-8")
-    assert update.detect() == Installation(Method.USER_INSTALL)
-    monkeypatch.setattr(sys, "frozen", True, raising=False)
-    assert update.detect() == Installation(Method.PACKAGE)
 
 
 def test_a_checkout_behind_main_lists_what_is_new_and_moves_forward(
@@ -196,127 +172,6 @@ def test_only_the_top_of_a_git_clone_updates(tmp_path: Path, checkout: Installat
         update.check(Installation(Method.CHECKOUT, inner))
 
 
-def test_the_user_install_moves_its_own_clone_by_force_and_installs_the_commit(
-    remote: Remote, user_install: Installation, venv: Path, pip: list[dict[str, str]]
-) -> None:
-    clone = user_install.clone
-    assert clone is not None
-    _edit(clone)
-    _git(clone, "switch", "--quiet", "-c", "elsewhere")
-    latest = remote.publish("second")
-    status = update.check(user_install)
-    assert [commit.subject for commit in status.commits] == ["second"]
-    assert status.blocker == ""
-    assert update.apply(status) == latest
-    assert _git(clone, "rev-parse", "--abbrev-ref", "HEAD") == BRANCH
-    assert _git(clone, "rev-parse", "HEAD") == latest
-    assert pip[-1] == {"first.txt": "first\n", "second.txt": "second\n"}
-    assert update.read_record(venv) == Installation(Method.USER_INSTALL, clone, latest)
-
-
-def test_the_record_says_what_is_installed_when_the_clone_moved_alone(
-    remote: Remote, user_install: Installation, venv: Path, pip: list[dict[str, str]]
-) -> None:
-    assert user_install.clone is not None
-    latest = remote.publish("second")
-    _git(user_install.clone, "pull", "--quiet")
-    status = update.check(user_install)
-    assert [commit.subject for commit in status.commits] == ["second"]
-    update.apply(status)
-    assert update.read_record(venv) == Installation(Method.USER_INSTALL, user_install.clone, latest)
-    assert len(pip) == 2
-
-
-def test_a_recorded_clone_elsewhere_keeps_its_work(
-    remote: Remote, tmp_path: Path, venv: Path, pip: list[dict[str, str]]
-) -> None:
-    clone = remote.clone(tmp_path / "mine")
-    update.install(clone)
-    installation = update.read_record(venv)
-    assert installation is not None
-    _edit(clone)
-    remote.publish("second")
-    status = update.check(installation)
-    assert "has changes that aren't committed" in status.blocker
-
-
-def test_install_takes_the_commit_not_the_working_tree(
-    remote: Remote, tmp_path: Path, venv: Path, pip: list[dict[str, str]]
-) -> None:
-    clone = remote.clone(tmp_path / "clone")
-    _edit(clone)
-    (clone / "untracked.txt").write_text("untracked\n", encoding="utf-8")
-    commit = update.install(clone)
-    assert pip == [{"first.txt": "first\n"}]
-    assert commit == _git(clone, "rev-parse", "HEAD")
-    assert update.read_record(venv) == Installation(Method.USER_INSTALL, clone.resolve(), commit)
-
-
-def test_install_wants_a_venv(
-    remote: Remote, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pip: list[dict[str, str]]
-) -> None:
-    monkeypatch.setattr(sys, "prefix", sys.base_prefix)
-    with pytest.raises(UpdateError, match="isn't in a venv"):
-        update.install(remote.clone(tmp_path / "clone"))
-    assert pip == []
-
-
-def _fake_python(path: Path, script: str) -> Path:
-    path.write_text(f"#!/bin/sh\n{script}\n", encoding="utf-8")
-    path.chmod(0o755)
-    return path
-
-
-def test_pip_runs_in_this_python_without_pythonpath(
-    remote: Remote, tmp_path: Path, venv: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    log = tmp_path / "pip.log"
-    python = _fake_python(
-        tmp_path / "python", f'printf "%s\\n" "$*" "${{PYTHONPATH-unset}}" > {log}'
-    )
-    monkeypatch.setattr(sys, "executable", str(python))
-    monkeypatch.setenv("PYTHONPATH", "/somewhere/src")
-    update.install(remote.clone(tmp_path / "clone"), quiet=True)
-    arguments, pythonpath = log.read_text(encoding="utf-8").splitlines()
-    assert arguments.startswith("-m pip install ") and arguments.endswith("/source")
-    assert pythonpath == "unset"
-
-
-def test_what_was_printed_comes_before_the_output_of_pip(tmp_path: Path) -> None:
-    python = _fake_python(tmp_path / "python", "echo 'pip says this'")
-    child = (
-        "import sys\n"
-        "from pathlib import Path\n"
-        "from media_tagger import update\n"
-        f"sys.executable = {str(python)!r}\n"
-        "print('listed first')\n"
-        "update._pip_install(Path('.'), quiet=False)\n"
-    )
-    result = subprocess.run(
-        [sys.executable, "-c", child],
-        env={**os.environ, "PYTHONPATH": str(ROOT / "src")},
-        capture_output=True,
-        text=True,
-        check=True,
-        timeout=60,
-    )
-    assert result.stdout == "listed first\npip says this\n"
-
-
-def test_a_failed_pip_install_says_why_and_records_nothing(
-    remote: Remote, tmp_path: Path, venv: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    python = _fake_python(
-        tmp_path / "python",
-        "echo 'Collecting PySide6'\necho 'ERROR: No matching distribution found' >&2\nexit 1",
-    )
-    monkeypatch.setattr(sys, "executable", str(python))
-    with pytest.raises(UpdateError, match="No matching distribution found") as caught:
-        update.install(remote.clone(tmp_path / "clone"), quiet=True)
-    assert "Collecting PySide6" in str(caught.value)
-    assert update.read_record(venv) is None
-
-
 def test_installations_that_cant_update_themselves_say_how() -> None:
     package = update.manual_steps(Installation(Method.PACKAGE))
     assert "make deb" in package
@@ -325,37 +180,6 @@ def test_installations_that_cant_update_themselves_say_how() -> None:
     assert update.manual_steps(Installation(Method.CHECKOUT, ROOT)) == ""
     with pytest.raises(UpdateError, match="make deb"):
         update.check(Installation(Method.PACKAGE))
-
-
-def test_the_install_command_reports_what_it_installed(
-    remote: Remote,
-    tmp_path: Path,
-    venv: Path,
-    pip: list[dict[str, str]],
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    clone = remote.clone(tmp_path / "clone")
-    assert update.main(["install", str(clone)]) == 0
-    short = _git(clone, "rev-parse", "HEAD")[:7]
-    assert capsys.readouterr().out == f"Installed Media Tagger {short} from {clone}\n"
-    assert update.main(["install", str(tmp_path / "missing")]) == 1
-    assert "isn't a git clone" in capsys.readouterr().err
-
-
-def test_the_install_command_runs_from_a_checkout(tmp_path: Path) -> None:
-    """scripts/install.sh runs it from the clone, before anything is installed in the venv."""
-    env = {**os.environ, "PYTHONPATH": str(ROOT / "src")}
-    result = subprocess.run(
-        [sys.executable, "-P", "-m", "media_tagger.update", "--help"],
-        cwd=tmp_path,
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=60,
-    )
-    assert result.returncode == 0, result.stderr
-    assert "install" in result.stdout
 
 
 def test_the_update_option_lists_the_commits_and_moves_the_checkout(

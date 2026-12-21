@@ -68,10 +68,19 @@ modules that must never import Qt; a new Qt-free module goes on that list.
   crash a later test.
 - `isolated_home` (autouse) points HOME and the XDG folders at a temp dir.
 - The install script's tests run it without a terminal, so its questions take their
-  defaults. A real install downloads Qt: try it by hand in a throwaway home, with
-  `env -i HOME=<dir> PATH=/usr/bin:/bin MEDIA_TAGGER_REPO=<bare clone> sh scripts/install.sh`.
+  defaults. A real install downloads Qt: try one by hand in a throwaway home, with HEAD
+  served where GitHub keeps its archive of main (git names the commit in the zip's comment,
+  as GitHub does). Updates need GitHub's API, which this doesn't serve.
+
+  ```bash
+  web=<dir>/web/o/media-tagger/archive/refs/heads && mkdir -p "$web"
+  git archive --format=zip --prefix=media-tagger-main/ -o "$web/main.zip" HEAD
+  python3 -m http.server -b 127.0.0.1 -d <dir>/web 8000 &
+  env -i HOME=<dir>/home PATH=/usr/bin:/bin \
+      MEDIA_TAGGER_REPO=http://127.0.0.1:8000/o/media-tagger sh scripts/install.sh
+  ```
 - `tests/fake_github.py` stands in for GitHub on localhost (API under `/api/v3`, archives
-  that redirect like codeload), for the install and updates without git.
+  that redirect like codeload), for the install and its updates.
 
 ## Packaging
 
@@ -79,20 +88,21 @@ modules that must never import Qt; a new Qt-free module goes on that list.
   `scripts/install-desktop.sh` write the menu entry for the installation that runs
   (`desktop.launch_command`). The bin/ launcher passes its path in `MEDIA_TAGGER_EXEC`,
   main.py its whole command line.
-- `scripts/install.sh` is the user install, without sudo: a clone of main at
-  `update.install_clone()` (the script repeats that path), a venv beside it,
-  `~/.local/bin/media-tagger` and the menu entry. `update.install` installs a commit from
-  `git archive`, never the working tree: pip skips a git install of the same version, and
-  builds a folder in place. It writes `<venv>/media-tagger-install.json`, which
-  `update.detect()` reads to tell how the app was installed.
-- Without git, the script downloads GitHub's archive of main with curl or wget, and
-  `update.install_archive` installs it: git names the commit in a zip's comment. The record
-  then holds `repo` in place of `clone`, and updates ask GitHub's API, which allows 60
-  unauthenticated requests an hour: a check asks for the newest sha, and compares only when
-  it moved. Requests send only `media-tagger/<version>` as the User-Agent.
+- `scripts/install.sh` is the user install, without sudo: GitHub's snapshot of main at
+  `update.install_source()` (the script repeats that path), a venv beside it,
+  `~/.local/bin/media-tagger` and the menu entry. It never clones, even where git is
+  installed: it downloads GitHub's archive of main with curl or wget, and
+  `update.install_archive` installs it (git names the commit in a zip's comment). pip
+  builds a folder in place, so it gets a copy. The install writes
+  `<venv>/media-tagger-install.json` (`repo` and `commit`), which `update.detect()` reads
+  to tell how the app was installed. A record from a clone install names a `clone` instead
+  and reads as unrecorded; running the script again makes that install a snapshot.
+- Updates ask GitHub's API, which allows 60 unauthenticated requests an hour: a check asks
+  for the newest sha, and compares only when it moved. Requests send only
+  `media-tagger/<version>` as the User-Agent.
 - `update.py` (Qt-free) is behind Help > Update and `--update`. A checkout only
-  fast-forwards and refuses to touch local work; the user install moves its own clone by
-  force; the package and pip copies get the steps to follow by hand.
+  fast-forwards and refuses to touch local work; the user install downloads the new
+  snapshot; the package and pip copies get the steps to follow by hand.
 - `packaging/media-tagger.spec` keeps system libraries out of the PyInstaller bundle;
   `packaging/deb_depends.py` turns what the bundle loads into `Depends` with
   dpkg-shlibdeps. Bundling a system library (glibc's libmvec, OpenSSL) pins the package

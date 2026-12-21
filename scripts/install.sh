@@ -1,8 +1,8 @@
 #!/bin/sh
 # Install Media Tagger for the user who runs this, without sudo, set up to update itself:
 #
-#   ~/.local/share/media-tagger/source   its own copy of main, which updates come through: a
-#                                        git clone, or without git GitHub's archive of main
+#   ~/.local/share/media-tagger/source   GitHub's snapshot of main, without git history: the
+#                                        files installed, and this script for --uninstall
 #   ~/.local/share/media-tagger/venv     a Python environment with Media Tagger installed
 #   ~/.local/bin/media-tagger            the command
 #   the app menu entry and icon
@@ -12,9 +12,9 @@
 #
 # It runs from a clone (scripts/install.sh) or on its own:
 #   curl -fsSL https://raw.githubusercontent.com/shashankLM/media-tagger/main/scripts/install.sh | sh
-# and installs main of MEDIA_TAGGER_REPO: by default the remote of the clone it runs from, else
-# the GitHub repository. MEDIA_TAGGER_PYTHON names the Python to make the venv with. It needs
-# git, or else curl or wget to download from GitHub.
+# and installs main of MEDIA_TAGGER_REPO, a repository on GitHub: by default the remote of the
+# clone it runs from, else the GitHub repository. MEDIA_TAGGER_PYTHON names the Python to make
+# the venv with. It downloads with curl or wget.
 #
 # It asks before changing anything, on the terminal even when it comes through a pipe. With no
 # terminal it takes each question's default; --yes answers yes to all of them.
@@ -29,7 +29,7 @@ case ${XDG_DATA_HOME:-} in
 /*) data_home=$XDG_DATA_HOME ;;
 *) data_home=$HOME/.local/share ;;
 esac
-# These paths must stay in step with update.install_clone() and update.RECORD_NAME.
+# These paths must stay in step with update.install_source() and update.RECORD_NAME.
 app_dir=$data_home/media-tagger
 source_dir=$app_dir/source
 venv=$app_dir/venv
@@ -103,18 +103,15 @@ nothing_changed() {
 install_app() {
     [ "$(id -u)" != 0 ] || die "run this as yourself, not as root: it installs for whoever runs it"
     repo=${MEDIA_TAGGER_REPO:-$(here_remote || recorded repo || say "$DEFAULT_REPO")}
-    if command -v git >/dev/null 2>&1; then
-        with_git=1
-    elif ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
-        die "Media Tagger comes down with git, curl or wget, and none of them is installed. \
-Install one of them, then run this again."
-    else
-        case $repo in
-        http://* | https://*) with_git=0 ;;
-        *) die "without git, Media Tagger downloads from GitHub, and $repo isn't a web address. \
-Install git, or set MEDIA_TAGGER_REPO to the repository's address on GitHub." ;;
-        esac
+    if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
+        die "Media Tagger downloads with curl or wget, and neither is installed. Install one \
+of them, then run this again."
     fi
+    case $repo in
+    http://* | https://*) ;;
+    *) die "Media Tagger downloads from GitHub, and $repo isn't a web address. Set \
+MEDIA_TAGGER_REPO to the repository's address on GitHub." ;;
+    esac
     if installed=$(installed_commit); then
         ask "Media Tagger $installed is installed. Update it to the newest $BRANCH?" y ||
             nothing_changed
@@ -123,33 +120,32 @@ Install git, or set MEDIA_TAGGER_REPO to the repository's address on GitHub." ;;
         say "  the app and a Python environment for it, in $app_dir"
         say "  the media-tagger command, in $bin_dir"
         say "  an entry in the app menu, with its icon"
-        say "It comes from $repo ($BRANCH), and updates itself from there."
-        [ "$with_git" = 1 ] || say "git isn't installed, so it comes as GitHub's archive of $BRANCH."
+        say "It comes from $repo as a snapshot of $BRANCH, and updates itself from there."
         ask "Install Media Tagger?" y || nothing_changed
     fi
-    if [ "$with_git" = 1 ]; then
-        get_source
-        make_venv
-        PYTHONPATH="$source_dir/src" PYTHONDONTWRITEBYTECODE=1 \
-            "$venv/bin/python" -P -m media_tagger.update install "$source_dir"
-    else
-        make_venv
-        get_archive
-    fi
+    make_venv
+    get_archive
     link_command
     "$program" --install-desktop
     report
 }
 
-# The repository the clone this script runs from came from, if it runs from one.
+# The repository the clone this script runs from came from, if it runs from one, as a web
+# address: a clone made over SSH names GitHub in a form downloads can't use. The install's own
+# snapshot isn't a clone, though git would answer for a repository around it, such as a home
+# kept in git.
 here_remote() {
     case $0 in
     *install.sh) ;;
     *) return 1 ;;
     esac
     here=$(CDPATH='' cd -- "$(dirname -- "$0")/.." 2>/dev/null && pwd -P) || return 1
-    [ -f "$here/src/media_tagger/__init__.py" ] || return 1
-    git -C "$here" remote get-url origin 2>/dev/null
+    [ -f "$here/src/media_tagger/__init__.py" ] && [ -e "$here/.git" ] || return 1
+    remote=$(git -C "$here" remote get-url origin 2>/dev/null) || return 1
+    case $remote in
+    git@github.com:*) say "https://github.com/${remote#git@github.com:}" ;;
+    *) say "$remote" ;;
+    esac
 }
 
 # Prints the value of $1 in the install's record, if the install has one.
@@ -158,33 +154,14 @@ recorded() {
         "$record" "$1" 2>/dev/null
 }
 
-# Prints the commit installed, as the record or else the clone has it.
+# Prints the commit installed, as the record has it.
 installed_commit() {
-    commit=$(recorded commit) ||
-        commit=$([ -d "$source_dir/.git" ] && git -C "$source_dir" rev-parse HEAD 2>/dev/null) ||
-        return 1
+    commit=$(recorded commit) || return 1
     printf '%.7s\n' "$commit"
 }
 
-get_source() {
-    if [ -d "$source_dir/.git" ]; then
-        if [ -n "${MEDIA_TAGGER_REPO:-}" ]; then
-            git -C "$source_dir" remote set-url origin "$MEDIA_TAGGER_REPO"
-        fi
-        say "Getting $BRANCH from $(git -C "$source_dir" remote get-url origin)"
-        git -C "$source_dir" fetch --quiet --no-tags origin \
-            "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH"
-        git -C "$source_dir" checkout --quiet --force -B "$BRANCH" "origin/$BRANCH"
-        return
-    fi
-    say "Getting $BRANCH from $repo"
-    rm -rf "$source_dir"
-    mkdir -p "$app_dir"
-    git clone --quiet --branch "$BRANCH" "$repo" "$source_dir"
-}
-
 # Downloads GitHub's archive of main and hands it to the updater in it, which installs it into
-# the venv and keeps its files in $source_dir.
+# the venv and keeps its files in $source_dir, in place of whatever was there.
 get_archive() {
     url=${repo%.git}/archive/refs/heads/$BRANCH.zip
     say "Getting $BRANCH from $url"

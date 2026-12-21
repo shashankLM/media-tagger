@@ -2,21 +2,20 @@
 
 How depends on how Media Tagger runs:
 
-- **The user install** (``scripts/install.sh``) keeps its own copy of main and a venv in
-  ``~/.local/share/media-tagger``. With git the copy is a clone, which nobody works in, so
-  it is moved to the remote's main by force. Without git it is GitHub's archive of main,
-  and GitHub's API says what is new. Either way the commit is installed into the venv, and
-  a record beside the venv's ``pyvenv.cfg`` says where updates come from and which commit
-  is installed, so an update that failed halfway shows up as not done.
+- **The user install** (``scripts/install.sh``) keeps GitHub's snapshot of main and a venv
+  in ``~/.local/share/media-tagger``. GitHub's API says what is new, and the new snapshot is
+  installed into the venv. A record beside the venv's ``pyvenv.cfg`` says which repository
+  updates come from and which commit is installed, so an update that failed halfway shows
+  up as not done.
 - **A checkout** (``python main.py``, ``bin/media-tagger``, ``pip install -e``) moves to the
   remote's main only forward. A checkout on another branch, with uncommitted changes or with
   commits of its own holds someone's work, so it is left alone and the reason given.
 - **Anything else** (the system package, a copy pip installed) can't update itself:
   ``manual_steps`` says how to.
 
-Installs come from an export of the commit, never from a working tree, so uncommitted files
-and setuptools' stale ``build/`` stay out. Nothing here touches Qt or prompts: git runs with
-terminal prompts off, so a remote that wants a password fails instead of waiting for one.
+pip builds in the folder it installs from, so it gets a copy of the snapshot, and the files
+kept stay as GitHub made them. Nothing here touches Qt or prompts: git runs with terminal
+prompts off, so a remote that wants a password fails instead of waiting for one.
 """
 
 from __future__ import annotations
@@ -48,7 +47,7 @@ from media_tagger.core.atomic import write_text_atomic
 REMOTE = "origin"
 BRANCH = "main"
 TRACKING = f"refs/remotes/{REMOTE}/{BRANCH}"
-#: Beside the user install's pyvenv.cfg: the clone it came from and the commit installed.
+#: Beside the user install's pyvenv.cfg: the repository it came from and the commit installed.
 RECORD_NAME = f"{APP_ID}-install.json"
 
 PACKAGE_DIR = Path(__file__).resolve().parent
@@ -68,7 +67,6 @@ class UpdateError(Exception):
 
 class Method(Enum):
     USER_INSTALL = "user install"
-    USER_ARCHIVE = "user install without git"
     CHECKOUT = "checkout"
     PACKAGE = "system package"
     OTHER = "pip install"
@@ -77,16 +75,16 @@ class Method(Enum):
 @dataclass(frozen=True)
 class Installation:
     method: Method
-    #: Where updates come through: the user install's clone, or the checkout itself.
+    #: The clone a checkout runs from, which updates move forward.
     clone: Path | None = None
     #: The commit the user install was installed from. A checkout runs its HEAD.
     installed: str | None = None
-    #: The GitHub repository the user install without git downloads from.
+    #: The GitHub repository the user install downloads from.
     repo: str | None = None
 
     @property
     def updates_itself(self) -> bool:
-        return self.method in (Method.USER_INSTALL, Method.USER_ARCHIVE, Method.CHECKOUT)
+        return self.method in (Method.USER_INSTALL, Method.CHECKOUT)
 
 
 @dataclass(frozen=True)
@@ -127,34 +125,29 @@ def detect() -> Installation:
     return Installation(Method.OTHER)
 
 
-def install_clone() -> Path:
-    """The user install's own clone of main, which scripts/install.sh makes."""
+def install_source() -> Path:
+    """The user install's own copy of main, its files as GitHub's snapshot has them."""
     return paths.data_dir() / "source"
 
 
 def read_record(prefix: Path) -> Installation | None:
-    """The user install recorded in ``prefix``, if its record is readable."""
+    """The user install recorded in ``prefix``, if its record is readable.
+
+    An install that came as a git clone, before installs were snapshots, recorded the clone in
+    place of the repository: it reads as unrecorded, and the install script makes it a snapshot.
+    """
     try:
         record = json.loads((prefix / RECORD_NAME).read_text(encoding="utf-8"))
-        commit, clone, repo = record["commit"], record.get("clone"), record.get("repo")
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        commit, repo = record["commit"], record["repo"]
+    except (OSError, ValueError, KeyError, TypeError):
         return None
-    if not isinstance(commit, str) or not commit:
+    if not (isinstance(commit, str) and commit and isinstance(repo, str) and repo):
         return None
-    if isinstance(clone, str) and clone:
-        return Installation(Method.USER_INSTALL, Path(clone), commit)
-    if isinstance(repo, str) and repo:
-        return Installation(Method.USER_ARCHIVE, installed=commit, repo=repo)
-    return None
+    return Installation(Method.USER_INSTALL, installed=commit, repo=repo)
 
 
 def write_record(prefix: Path, installation: Installation) -> None:
-    source = (
-        {"clone": str(installation.clone)}
-        if installation.clone is not None
-        else {"repo": installation.repo}
-    )
-    record = {**source, "commit": installation.installed}
+    record = {"repo": installation.repo, "commit": installation.installed}
     write_text_atomic(prefix / RECORD_NAME, json.dumps(record, indent=2) + "\n")
 
 
@@ -183,7 +176,7 @@ def manual_steps(installation: Installation) -> str:
 
 def check(installation: Installation) -> Status:
     """Fetch the remote's main and compare it with what runs now."""
-    if installation.method is Method.USER_ARCHIVE:
+    if installation.method is Method.USER_INSTALL:
         return _check_archive(installation)
     clone = _clone_of(installation)
     remote = _git(
@@ -201,11 +194,9 @@ def check(installation: Installation) -> Status:
     )
     latest = _commit(clone, TRACKING)
     head = _commit(clone, "HEAD")
-    current = installation.installed or head
-    since = current if _has_commit(clone, current) else head
-    commits = _log(clone, f"{since}..{latest}")
-    blocker = "" if not commits or _owned(installation) else _blocker(clone, head, latest)
-    return Status(installation, remote, current, latest, commits, blocker)
+    commits = _log(clone, f"{head}..{latest}")
+    blocker = _blocker(clone, head, latest) if commits else ""
+    return Status(installation, remote, head, latest, commits, blocker)
 
 
 def apply(status: Status, *, quiet: bool = True) -> str:
@@ -214,55 +205,20 @@ def apply(status: Status, *, quiet: bool = True) -> str:
     ``quiet`` keeps pip's output for the error message rather than printing it.
     """
     installation = status.installation
-    if installation.method is Method.USER_ARCHIVE:
+    if installation.method is Method.USER_INSTALL:
         repo, _ = _archive_of(installation)
         return download(repo, status.latest, quiet=quiet)
     clone = _clone_of(installation)
-    latest = status.latest
+    blocker = _blocker(clone, _commit(clone, "HEAD"), status.latest)
+    if blocker:
+        raise UpdateError(blocker)
     moved = f"Couldn't move {clone} to the new {BRANCH}"
-    if _owned(installation):
-        _git(clone, "checkout", "--quiet", "--force", "-B", BRANCH, latest, failure=moved)
-    else:
-        head = _commit(clone, "HEAD")
-        blocker = _blocker(clone, head, latest)
-        if blocker:
-            raise UpdateError(blocker)
-        _git(clone, "merge", "--ff-only", "--quiet", latest, failure=moved)
-    if installation.method is Method.USER_INSTALL:
-        install(clone, latest, quiet=quiet)
-    return latest
-
-
-def install(clone: Path, commit: str = "HEAD", *, quiet: bool = False) -> str:
-    """Install ``commit`` of ``clone`` into the venv this Python runs in, and record it.
-
-    The commit is exported first, so pip gets exactly its files and the clone gets no build
-    output. Returns the full commit id.
-    """
-    _require_venv()
-    clone = clone.resolve()
-    _require_work_tree(clone)
-    sha = _commit(clone, commit)
-    with tempfile.TemporaryDirectory(prefix=f"{APP_ID}-") as temp:
-        archive, source = Path(temp) / "source.zip", Path(temp) / "source"
-        _git(
-            clone,
-            "archive",
-            "--format=zip",
-            "-0",
-            f"--output={archive}",
-            sha,
-            failure=f"Couldn't export {sha[:7]} from {clone}",
-        )
-        with zipfile.ZipFile(archive) as files:
-            files.extractall(source)
-        _pip_install(source, quiet=quiet)
-    write_record(Path(sys.prefix), Installation(Method.USER_INSTALL, clone, sha))
-    return sha
+    _git(clone, "merge", "--ff-only", "--quiet", status.latest, failure=moved)
+    return status.latest
 
 
 def download(repo: str, commit: str, *, quiet: bool = False) -> str:
-    """Install ``commit`` of the GitHub repository ``repo`` into this venv, without git."""
+    """Install ``commit`` of the GitHub repository ``repo`` into this venv."""
     web, _, _ = _github(repo)
     with tempfile.TemporaryDirectory(prefix=f"{APP_ID}-") as temp:
         archive = Path(temp) / "source.zip"
@@ -274,8 +230,8 @@ def install_archive(archive: Path, repo: str, *, quiet: bool = False) -> str:
     """Install GitHub's archive of a commit of ``repo`` into this venv, and record it.
 
     GitHub makes archives with git, which names the commit in the zip's comment. The files
-    then become the user install's own copy of main, which keeps the install script for
-    --uninstall. Returns the commit.
+    then become the user install's own copy of main, in place of the one before, and keep
+    the install script for --uninstall. Returns the commit.
     """
     _require_venv()
     with tempfile.TemporaryDirectory(prefix=f"{APP_ID}-") as temp:
@@ -283,21 +239,19 @@ def install_archive(archive: Path, repo: str, *, quiet: bool = False) -> str:
         build = Path(temp) / "build"
         shutil.copytree(files, build)
         _pip_install(build, quiet=quiet)
-        _replace(install_clone(), files)
-    write_record(Path(sys.prefix), Installation(Method.USER_ARCHIVE, installed=commit, repo=repo))
+        _replace(install_source(), files)
+    write_record(Path(sys.prefix), Installation(Method.USER_INSTALL, installed=commit, repo=repo))
     return commit
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """The step scripts/install.sh hands over: ``install CLONE`` or ``install-archive``."""
+    """The step scripts/install.sh hands over: ``install-archive ARCHIVE REPO``."""
     parser = argparse.ArgumentParser(
         prog="python -m media_tagger.update",
         description=f"Install {APP_NAME} into the venv running this, recorded so that the "
         "install can update itself.",
     )
     commands = parser.add_subparsers(dest="command", required=True)
-    install_command = commands.add_parser("install", help="install CLONE's HEAD into this venv")
-    install_command.add_argument("clone", type=Path)
     archive_command = commands.add_parser(
         "install-archive", help="install ARCHIVE, GitHub's archive of a commit of REPO"
     )
@@ -305,14 +259,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     archive_command.add_argument("repo")
     args = parser.parse_args(argv)
     try:
-        if args.command == "install":
-            commit, origin = install(args.clone), str(args.clone)
-        else:
-            commit, origin = install_archive(args.archive, args.repo), args.repo
+        commit = install_archive(args.archive, args.repo)
     except UpdateError as error:
         print(f"{APP_ID}: {error}", file=sys.stderr)
         return 1
-    print(f"Installed {APP_NAME} {commit[:7]} from {origin}")
+    print(f"Installed {APP_NAME} {commit[:7]} from {args.repo}")
     return 0
 
 
@@ -321,21 +272,9 @@ def _clone_of(installation: Installation) -> Path:
         raise UpdateError(manual_steps(installation))
     clone = installation.clone
     if clone is None:
-        raise UpdateError(_unrecorded())
-    if not clone.is_dir():
-        raise UpdateError(f"{clone}, which updates come through, is gone. {_REPAIR}")
+        raise UpdateError(f"Nothing says where this {installation.method.value} is.")
     _require_work_tree(clone)
     return clone
-
-
-def _owned(installation: Installation) -> bool:
-    """Whether updates come through the user install's own clone, which nobody works in."""
-    clone = installation.clone
-    return (
-        installation.method is Method.USER_INSTALL
-        and clone is not None
-        and clone.resolve() == install_clone().resolve()
-    )
 
 
 def _blocker(clone: Path, head: str, latest: str) -> str:
@@ -368,11 +307,12 @@ def _require_work_tree(path: Path) -> None:
 
 
 def _unrecorded() -> str:
-    return f"{Path(sys.prefix) / RECORD_NAME} doesn't say where this was installed from. {_REPAIR}"
+    record = Path(sys.prefix) / RECORD_NAME
+    return f"{record} doesn't say which repository this was installed from. {_REPAIR}"
 
 
 def _archive_of(installation: Installation) -> tuple[str, str]:
-    """The repository an install without git downloads from, and the commit it has."""
+    """The repository the user install downloads from, and the commit it has."""
     repo, installed = installation.repo, installation.installed
     if repo is None or installed is None:
         raise UpdateError(_unrecorded())
@@ -517,10 +457,6 @@ def _commit(repo: Path, revision: str) -> str:
         f"{revision}^{{commit}}",
         failure=f"{repo} has no commit {revision}",
     )
-
-
-def _has_commit(repo: Path, revision: str) -> bool:
-    return _run_git(repo, "cat-file", "-e", f"{revision}^{{commit}}").returncode == 0
 
 
 def _log(repo: Path, revisions: str) -> tuple[Commit, ...]:
