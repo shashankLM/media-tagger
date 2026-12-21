@@ -1,8 +1,8 @@
 #!/bin/sh
-# Release Media Tagger VERSION from main: the version goes into src/media_tagger/__init__.py,
-# committed when it changes; the commit is tagged vVERSION; main and the tag go to origin
-# together; and the release is published on GitHub with install.sh, which the install command
-# downloads from the newest release.
+# Release Media Tagger VERSION from main: the version goes into src/media_tagger/__init__.py
+# and the app's metainfo, committed when it changes; the commit is tagged vVERSION; main and
+# the tag go to origin together; and the release is published on GitHub with install.sh,
+# which the install command downloads from the newest release.
 #
 # It checks first: main checked out with nothing uncommitted and not behind origin, a version
 # after every release's, gh signed in, make test lint passing. Then it asks, on the terminal;
@@ -11,6 +11,8 @@
 #
 # Usage: scripts/release.sh VERSION [--yes] [--notes FILE]
 set -eu
+
+metainfo=packaging/media-tagger.metainfo.xml
 
 say() { printf '%s\n' "$*"; }
 
@@ -97,6 +99,7 @@ check() {
         die "a release is made of commits: commit or stash the changes first"
     current=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' src/media_tagger/__init__.py)
     [ -n "$current" ] || die "src/media_tagger/__init__.py doesn't say its __version__"
+    grep -q '^  <releases>$' "$metainfo" || die "$metainfo has no <releases> to list it in"
     origin=$(git config --get remote.origin.url) || die "this clone has no origin to push to"
     repo=$(github_repo "$origin") || die "origin, $origin, isn't a repository on GitHub"
     gh auth status --hostname "${repo%%/*}" >/dev/null 2>&1 ||
@@ -178,7 +181,11 @@ release() {
         sed "s/^__version__ = \".*\"\$/__version__ = \"$version\"/" \
             src/media_tagger/__init__.py >"$work/init.py"
         cat "$work/init.py" >src/media_tagger/__init__.py
-        git commit --quiet --message "chore(release): $version" -- src/media_tagger/__init__.py
+        awk -v release="    <release version=\"$version\" date=\"$(date -u +%Y-%m-%d)\"/>" \
+            '{ print } /^  <releases>$/ { print release }' "$metainfo" >"$work/metainfo.xml"
+        cat "$work/metainfo.xml" >"$metainfo"
+        git commit --quiet --message "chore(release): $version" -- \
+            src/media_tagger/__init__.py "$metainfo"
     fi
     git tag --annotate --message "Media Tagger $version" "$tag"
     say "Pushing main and $tag to $origin"

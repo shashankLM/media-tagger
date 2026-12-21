@@ -4,6 +4,7 @@ The script runs in a session of its own, without a terminal, so it needs --yes."
 
 from __future__ import annotations
 
+import datetime
 import json
 import os
 import shlex
@@ -14,8 +15,11 @@ import tomllib
 from collections.abc import Callable
 from pathlib import Path
 from unittest.mock import ANY
+from xml.etree import ElementTree
 
 import pytest
+
+from media_tagger import __version__
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "release.sh"
@@ -37,6 +41,16 @@ if args[:2] == ["release", "create"]:
     shutil.copy(args[args.index("--notes-file") + 1], os.environ["GH_NOTES"])
     sys.exit(int(os.environ.get("GH_RELEASE_FAILS", "0")))
 sys.exit(f"no stand-in for gh {{args}}")
+"""
+
+_METAINFO = """\
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>media-tagger</id>
+  <releases>
+    <release version="0.1.0" date="2026-12-20"/>
+  </releases>
+</component>
 """
 
 _MAKEFILE = """\
@@ -84,6 +98,7 @@ class Clone:
             "src/media_tagger/__init__.py": '"""Media Tagger."""\n\n__version__ = "0.1.0"\n',
             "scripts/release.sh": SCRIPT.read_text(encoding="utf-8"),
             "scripts/install.sh": "#!/bin/sh\n",
+            "packaging/media-tagger.metainfo.xml": _METAINFO,
             "Makefile": _MAKEFILE,
         }
         for name, content in files.items():
@@ -245,9 +260,15 @@ def test_a_new_version_is_committed_and_the_notes_list_what_users_notice(clone: 
     assert result.returncode == 0, result.stderr
     assert "  commits the version, 0.2.0, in place of 0.1.0\n" in result.stdout
     assert clone.git("log", "-1", "--format=%s") == "chore(release): 0.2.0"
-    assert clone.git("show", "--format=", "--name-only") == "src/media_tagger/__init__.py"
+    changed = clone.git("show", "--format=", "--name-only").splitlines()
+    assert changed == ["packaging/media-tagger.metainfo.xml", "src/media_tagger/__init__.py"]
     init = (clone.path / "src" / "media_tagger" / "__init__.py").read_text(encoding="utf-8")
     assert init == '"""Media Tagger."""\n\n__version__ = "0.2.0"\n'
+    metainfo = (clone.path / "packaging" / "media-tagger.metainfo.xml").read_text("utf-8")
+    today = datetime.datetime.now(datetime.UTC).date().isoformat()
+    assert metainfo == _METAINFO.replace(
+        "  <releases>\n", f'  <releases>\n    <release version="0.2.0" date="{today}"/>\n'
+    )
     head = clone.git("rev-parse", "HEAD")
     assert clone.on_origin("main") == head == clone.on_origin("v0.2.0^{commit}")
     assert clone.notes.read_text(encoding="utf-8") == (
@@ -297,6 +318,12 @@ def _no_version(clone: Clone) -> None:
     clone.git("commit", "--quiet", "--all", "--message", "refactor: lose the version")
 
 
+def _no_releases(clone: Clone) -> None:
+    metainfo = clone.path / "packaging" / "media-tagger.metainfo.xml"
+    metainfo.write_text('<component type="desktop-application"/>\n', encoding="utf-8")
+    clone.git("commit", "--quiet", "--all", "--message", "refactor: lose the releases")
+
+
 def _not_on_github(clone: Clone) -> None:
     clone.git("remote", "set-url", "origin", str(clone.origin))
 
@@ -334,6 +361,7 @@ def _released_later(clone: Clone) -> None:
         (_changed, ["0.2.0", "--yes"], {}, "commit or stash the changes first"),
         (_new_file, ["0.2.0", "--yes"], {}, "commit or stash the changes first"),
         (_no_version, ["0.2.0", "--yes"], {}, "__init__.py doesn't say its __version__"),
+        (_no_releases, ["0.2.0", "--yes"], {}, "metainfo.xml has no <releases> to list it in"),
         (_not_on_github, ["0.2.0", "--yes"], {}, "origin.git, isn't a repository on GitHub"),
         (_not_a_repository, ["0.2.0", "--yes"], {}, "someone, isn't a repository on GitHub"),
         (None, ["0.2.0", "--yes"], {"GH_SIGNED_OUT": "1"}, "gh isn't signed in to github.com"),
@@ -351,6 +379,7 @@ def _released_later(clone: Clone) -> None:
         "changes",
         "new file",
         "no version",
+        "no releases",
         "not on GitHub",
         "not a repository",
         "gh signed out",
@@ -449,6 +478,12 @@ def test_make_release_runs_the_script(variables: list[str], command: str) -> Non
         check=True,
     )
     assert result.stdout.strip() == command
+
+
+def test_the_metainfo_lists_this_version_as_the_newest_release() -> None:
+    metainfo = ElementTree.parse(ROOT / "packaging" / "media-tagger.metainfo.xml")
+    newest = metainfo.find("releases/release")
+    assert newest is not None and newest.get("version") == __version__
 
 
 def test_the_package_takes_the_version_a_release_sets() -> None:
