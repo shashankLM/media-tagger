@@ -29,8 +29,9 @@ modules that must never import Qt; a new Qt-free module goes on that list.
   `tags.jsonl` is append-only and folded last-line-wins; undo appends, never rewrites.
   Every whole-file write goes through `core/atomic.write_text_atomic`. A read-only media
   folder falls back to `paths.data_dir() / "workspaces"`. A log whose header names a newer
-  version opens read-only (`Folded.newer`) and a newer tag set is refused: the user install
-  can go back to an older release, which mustn't misread them.
+  version opens read-only (`Folded.newer`), a newer tag set is refused, and the default tag
+  set isn't saved over a newer one: the user install can go back to an older release, which
+  mustn't misread or lose them.
 - **Tag root.** A folder inside one with tag data uses that data: `workspace.tag_root`
   finds the nearest at or above it. `Workspace.root` is that folder, which every key is
   relative to; `Workspace.folder` is the one opened, which the title, recent folders, crop

@@ -51,9 +51,10 @@ repository to install from.
 
 **Update:** Help > Update Media Tagger… says whether a newer release is out, installs it
 when you say so and offers to restart into it. It never goes back by itself; Specific
-version… installs the release you type, an older one too. Tags a newer version wrote open
-view-only in an older one, so going back changes none of them. `media-tagger --update`
-updates from a terminal, and so does running the install command again.
+version… installs the release you type, an older one too. Folders a newer version tagged
+open view-only in an older one, or not at all if their tag set is newer too, so going back
+changes none of them. `media-tagger --update` updates from a terminal, and so does running
+the install command again.
 
 **Remove:** `sh ~/.local/share/media-tagger/source/scripts/install.sh --uninstall`, or the
 install command with `sh -s -- --uninstall` in place of `sh`. Settings and tags stay.

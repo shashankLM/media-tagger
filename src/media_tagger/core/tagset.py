@@ -40,6 +40,15 @@ class TagSetError(ValueError):
     """A tag set file, or an edit, that would leave the set invalid."""
 
 
+def written_by_newer(data: Any) -> bool:
+    """Whether ``data`` is a tag set in a newer version of the format, which only a newer
+    Media Tagger reads."""
+    if not isinstance(data, dict) or data.get("format", FORMAT) != FORMAT:
+        return False
+    version = data.get("version", VERSION)
+    return not (isinstance(version, int) and version <= VERSION)
+
+
 @dataclass(frozen=True, slots=True)
 class Tag:
     id: str
@@ -146,8 +155,7 @@ class TagSet:
             raise TagSetError("This isn't a tag set: it has no list of tags.")
         if data.get("format", FORMAT) != FORMAT:
             raise TagSetError(f"This is a “{data['format']}” file, not a tag set.")
-        version = data.get("version", VERSION)
-        if not (isinstance(version, int) and version <= VERSION):
+        if written_by_newer(data):
             raise TagSetError(
                 "A newer Media Tagger made this tag set: update Media Tagger to use it."
             )

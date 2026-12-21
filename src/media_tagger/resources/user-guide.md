@@ -272,8 +272,8 @@ installed:
 
 - **With the install script:** the newest release. It never goes back by itself: to
   install a particular release, an older one too, choose Specific version… and type it,
-  such as `0.1.0`. Tags a newer version wrote open view-only in an older one, so going
-  back changes none of them. A local build, installed from a git checkout with
+  such as `0.1.0`. Folders a newer version tagged open view-only in an older one, or not
+  at all if their tag set is newer too, so going back changes none of them. A local build, installed from a git checkout with
   `make install`, says so, and Update to latest puts the newest release in its place.
 - **From a git checkout:** the newest main. It leaves alone a checkout with changes or
   commits of its own, or on another branch, and says why.
