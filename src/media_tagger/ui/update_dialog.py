@@ -81,7 +81,7 @@ class UpdateDialog(QDialog):
         self._progress.setTextVisible(False)
         self.version_field = QLineEdit()
         self.version_field.setPlaceholderText("Type a version")
-        keep_keys(self.version_field)
+        keep_keys(self.version_field, on_escape=self.reject)
         self.install_button = QPushButton("Install")
         self.install_button.clicked.connect(self._install_named)
         self._version_row = QWidget()
@@ -119,9 +119,12 @@ class UpdateDialog(QDialog):
         self._show("")
 
     def start(self) -> None:
-        """Check for updates again, unless an install runs or has finished."""
+        """Check for updates again, unless an install runs or has finished. A check starts
+        over, without the version typed before: the window opens the dialog this way."""
         if self._busy or self._updated:
             return
+        self._choosing = False
+        self.version_field.clear()
         installation = self._detect()
         steps = update.manual_steps(installation)
         if steps:

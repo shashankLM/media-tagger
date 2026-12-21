@@ -196,6 +196,29 @@ def test_a_release_named_is_installed_at_once_even_an_older_one(
     assert dialog.message.text() == "Updated. Restart Media Tagger to use the new version."
 
 
+def test_opening_it_again_starts_over_without_the_version_typed(
+    qtbot: QtBot, dialog: UpdateDialog, updater: Updater
+) -> None:
+    _name(qtbot, dialog, updater, "0.1.0", status=replace(CURRENT, target="0.3.0", available=True))
+    dialog.close()
+    dialog.start()
+    dialog.show()
+    qtbot.waitUntil(dialog.update_button.isVisible)
+    assert dialog.version_button.isVisible() and not dialog.version_field.isVisible()
+    assert dialog.version_field.text() == ""
+    assert dialog.update_button.isDefault() and not dialog.install_button.isDefault()
+    assert updater.asked == []
+
+
+def test_escape_in_the_version_field_closes_the_dialog(
+    qtbot: QtBot, dialog: UpdateDialog, updater: Updater
+) -> None:
+    _name(qtbot, dialog, updater, "0.1")
+    qtbot.keyClick(dialog.version_field, Qt.Key.Key_Escape)
+    assert not dialog.isVisible()
+    assert updater.asked == []
+
+
 def test_an_empty_name_asks_nothing(qtbot: QtBot, dialog: UpdateDialog, updater: Updater) -> None:
     _name(qtbot, dialog, updater, "  ")
     _click(qtbot, dialog.install_button)
