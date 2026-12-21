@@ -329,11 +329,56 @@ def test_a_newest_release_that_isnt_a_version_is_refused(
     github: FakeGitHub, installed: Installation
 ) -> None:
     github.refusals[f"{API}/releases/latest"] = (200, json.dumps({"tag_name": "nightly"}).encode())
-    with pytest.raises(UpdateError, match="“nightly”, isn't a version of Media Tagger"):
+    with pytest.raises(UpdateError, match="release “nightly” isn't a version of Media Tagger"):
         update.check(installed)
     github.refusals[f"{API}/releases/latest"] = (200, b"<html>Unicorn!</html>")
     with pytest.raises(UpdateError, match="Couldn't read GitHub's description of a release"):
         update.check(installed)
+
+
+def test_a_release_named_is_found_by_asking_github_about_it_alone(
+    github: FakeGitHub, installed: Installation
+) -> None:
+    github.release("0.2.0", SECOND)
+    github.release("0.3.0", _release("0.3.0"))
+    github.requests.clear()
+    found = update.find_release(installed, " v0.2.0 ")
+    assert found == Status(installed, "0.1.0", "0.2.0", available=True)
+    assert [seen.path for seen in github.requests] == [f"{API}/releases/tags/v0.2.0"]
+
+
+@pytest.mark.parametrize("typed", ["0.4.0", "0.2", "latest", "", "v", "0.2.0-beta", "00.2.0"])
+def test_a_name_that_isnt_exactly_a_release_finds_nothing(
+    github: FakeGitHub, installed: Installation, typed: str
+) -> None:
+    github.release("0.2.0", SECOND)
+    assert update.find_release(installed, typed) is None
+
+
+def test_names_that_arent_versions_ask_github_nothing(
+    github: FakeGitHub, installed: Installation
+) -> None:
+    github.requests.clear()
+    for typed in ("0.2", "latest", "", "0.2.0.1"):
+        assert update.find_release(installed, typed) is None
+    assert github.requests == []
+
+
+def test_a_release_named_is_installed_even_an_older_one_or_the_one_installed(
+    github: FakeGitHub, installed: Installation, venv: Path, pip: list[dict[str, str]]
+) -> None:
+    second = github.release("0.2.0", SECOND)
+    assert update.apply(update.check(installed)) == "0.2.0"
+    newer = update.read_record(venv)
+    assert newer == replace(installed, installed=second, version="0.2.0")
+    older = update.find_release(newer, "0.1.0")
+    assert older is not None
+    assert update.apply(older) == "0.1.0"
+    assert update.read_record(venv) == installed
+    again = update.find_release(installed, "0.1.0")
+    assert again == Status(installed, "0.1.0", "0.1.0", available=True)
+    assert update.apply(again) == "0.1.0"
+    assert pip == [FIRST, SECOND, FIRST, FIRST]
 
 
 def test_github_hears_only_the_name_and_version_of_the_app(

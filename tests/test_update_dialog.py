@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QLabel
 from pytestqt.qtbot import QtBot
 
 from media_tagger.theme.manager import ThemeManager
@@ -17,6 +18,11 @@ pytestmark = pytest.mark.gui
 
 CHECKOUT = Installation(Method.CHECKOUT, Path("/checkout"))
 BEHIND = Status(CHECKOUT, "a" * 40, "b" * 40, available=True)
+USER = Installation(
+    Method.USER_INSTALL, installed="c" * 40, repo="https://example.com/o/r", version="0.2.0"
+)
+CURRENT = Status(USER, "0.2.0", "0.2.0", available=False)
+OLDER = Status(USER, "0.2.0", "0.1.0", available=True)
 
 
 class Updater:
@@ -28,6 +34,8 @@ class Updater:
         self.outcome: str | UpdateError = BEHIND.target
         self.checks = 0
         self.applied: list[Status] = []
+        self.named: Status | UpdateError | None = None
+        self.asked: list[str] = []
 
     def detect(self) -> Installation:
         return self.installation
@@ -44,6 +52,12 @@ class Updater:
             raise self.outcome
         return self.outcome
 
+    def find(self, installation: Installation, typed: str) -> Status | None:
+        self.asked.append(typed)
+        if isinstance(self.named, UpdateError):
+            raise self.named
+        return self.named
+
 
 @pytest.fixture
 def updater() -> Updater:
@@ -52,7 +66,9 @@ def updater() -> Updater:
 
 @pytest.fixture
 def dialog(qtbot: QtBot, theme: ThemeManager, updater: Updater) -> UpdateDialog:
-    dialog = UpdateDialog(theme, detect=updater.detect, check=updater.check, apply=updater.apply)
+    dialog = UpdateDialog(
+        theme, detect=updater.detect, check=updater.check, apply=updater.apply, find=updater.find
+    )
     qtbot.addWidget(dialog)
     dialog.show()
     return dialog
@@ -135,6 +151,85 @@ def test_a_failed_update_says_why(qtbot: QtBot, dialog: UpdateDialog, updater: U
     qtbot.waitUntil(dialog.retry_button.isVisible)
     assert dialog.message.text() == "The update didn't finish."
     assert dialog.note.text() == "pip couldn't install Media Tagger: no space left"
+
+
+def _texts(dialog: UpdateDialog) -> str:
+    return " ".join(label.text() for label in dialog.findChildren(QLabel) if label.isVisible())
+
+
+def _name(
+    qtbot: QtBot, dialog: UpdateDialog, updater: Updater, typed: str, status: Status = CURRENT
+) -> None:
+    """Check, open the field for a version and type ``typed`` into it."""
+    updater.installation, updater.status = USER, status
+    dialog.start()
+    qtbot.waitUntil(dialog.version_button.isVisible)
+    assert not dialog.version_field.isVisible()
+    _click(qtbot, dialog.version_button)
+    assert dialog.version_field.isVisible() and not dialog.version_button.isVisible()
+    qtbot.keyClicks(dialog.version_field, typed)
+
+
+def test_a_version_without_a_release_gets_no_version_and_nothing_more(
+    qtbot: QtBot, dialog: UpdateDialog, updater: Updater
+) -> None:
+    _name(qtbot, dialog, updater, "0.9")
+    _click(qtbot, dialog.install_button)
+    qtbot.waitUntil(lambda: dialog.note.text() == "No version “0.9”.")
+    assert dialog.message.text() == "Media Tagger is up to date."
+    assert dialog.version_field.isVisible() and dialog.version_field.text() == "0.9"
+    assert updater.asked == ["0.9"] and updater.applied == []
+    assert "0.2.0" not in _texts(dialog)
+
+
+def test_a_release_named_is_installed_at_once_even_an_older_one(
+    qtbot: QtBot, dialog: UpdateDialog, updater: Updater
+) -> None:
+    updater.named, updater.outcome = OLDER, "0.1.0"
+    newer = replace(CURRENT, target="0.3.0", available=True)
+    _name(qtbot, dialog, updater, "v0.1.0", status=newer)
+    assert dialog.update_button.isVisible()
+    assert dialog.install_button.isDefault() and not dialog.update_button.isDefault()
+    qtbot.keyClick(dialog.version_field, Qt.Key.Key_Return)
+    qtbot.waitUntil(dialog.restart_button.isVisible)
+    assert updater.asked == ["v0.1.0"] and updater.applied == [OLDER]
+    assert dialog.message.text() == "Updated. Restart Media Tagger to use the new version."
+
+
+def test_an_empty_name_asks_nothing(qtbot: QtBot, dialog: UpdateDialog, updater: Updater) -> None:
+    _name(qtbot, dialog, updater, "  ")
+    _click(qtbot, dialog.install_button)
+    assert dialog.message.text() == "Media Tagger is up to date."
+    assert updater.asked == [] and not dialog.note.isVisible()
+
+
+def test_looking_for_a_release_that_fails_says_why(
+    qtbot: QtBot, dialog: UpdateDialog, updater: Updater
+) -> None:
+    updater.named = UpdateError("Couldn't reach api.github.com: offline")
+    _name(qtbot, dialog, updater, "0.1.0")
+    _click(qtbot, dialog.install_button)
+    qtbot.waitUntil(dialog.retry_button.isVisible)
+    assert dialog.message.text() == "Couldn't reach api.github.com: offline"
+    assert updater.applied == []
+
+
+def test_the_user_install_can_name_a_release_while_an_update_waits(
+    qtbot: QtBot, dialog: UpdateDialog, updater: Updater
+) -> None:
+    updater.installation, updater.status = USER, replace(CURRENT, target="0.3.0", available=True)
+    dialog.start()
+    qtbot.waitUntil(dialog.update_button.isVisible)
+    assert dialog.version_button.isVisible()
+    assert "0.3.0" not in _texts(dialog)
+
+
+def test_a_checkout_offers_no_version_by_name(
+    qtbot: QtBot, dialog: UpdateDialog, updater: Updater
+) -> None:
+    dialog.start()
+    qtbot.waitUntil(dialog.update_button.isVisible)
+    assert not dialog.version_button.isVisible() and not dialog.version_field.isVisible()
 
 
 def test_an_installation_that_cant_update_itself_says_how(

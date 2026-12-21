@@ -59,6 +59,8 @@ _HTTP_TIMEOUT_S = 60
 _SHA = re.compile(r"[0-9a-f]{40}")
 #: A release's version; its tag is "v" and the version.
 _VERSION = re.compile(r"\d+\.\d+\.\d+")
+#: A version as someone types it: 0.2.0 or v0.2.0.
+_TYPED = re.compile(r"[vV]?(\d+\.\d+\.\d+)")
 _VERSION_LINE = re.compile(r'^__version__ = "([^"]*)"$', re.MULTILINE)
 _JSON = "application/vnd.github+json"
 _REPAIR = "Run scripts/install.sh again to repair the install."
@@ -200,6 +202,24 @@ def check(installation: Installation) -> Status:
     available = int(_git(clone, "rev-list", "--count", f"{head}..{target}")) > 0
     blocker = _blocker(clone, head, target) if available else ""
     return Status(installation, head, target, available, blocker)
+
+
+def find_release(installation: Installation, typed: str) -> Status | None:
+    """The update to the release ``typed`` names, such as 0.2.0 or v0.2.0, even an older one or
+    the one installed; None when no release has exactly that version.
+
+    GitHub is asked about that release alone, so nothing here learns which others there are.
+    """
+    repo, current = _release_of(installation)
+    named = _TYPED.fullmatch(typed.strip())
+    if named is None:
+        return None
+    version = named.group(1)
+    _, api, slug = _github(repo)
+    answer = _download(f"{api}/repos/{slug}/releases/tags/{_tag(version)}", _JSON, missing=b"")
+    if not answer or _released_version(answer, slug) != version:
+        return None
+    return Status(installation, current, version, available=True)
 
 
 def apply(status: Status, *, quiet: bool = True) -> str:
@@ -353,7 +373,7 @@ def _released_version(answer: bytes, slug: str) -> str:
         raise UpdateError(f"Couldn't read GitHub's description of a release: {error}") from error
     version = tag.removeprefix("v") if isinstance(tag, str) else ""
     if not (isinstance(tag, str) and tag == _tag(version) and _VERSION.fullmatch(version)):
-        raise UpdateError(f"The newest release of {slug}, “{tag}”, isn't a version of {APP_NAME}.")
+        raise UpdateError(f"{slug}'s release “{tag}” isn't a version of {APP_NAME}.")
     return version
 
 
