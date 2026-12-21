@@ -97,8 +97,8 @@ modules that must never import Qt; a new Qt-free module goes on that list.
   installed: it finds the newest release through the `releases/latest` redirect (no API)
   or takes `MEDIA_TAGGER_VERSION`, downloads the tag's archive with curl or wget, and
   hands it to that release's own `update.install_archive` (git names the commit in a zip's
-  comment). So `install-archive ARCHIVE REPO [--local COMMIT]` must keep working in every
-  release. pip builds a folder in place, so it gets a copy. The install writes
+  comment). So `install-archive ARCHIVE REPO [--version VERSION] [--local COMMIT]` must keep
+  working in every release. pip builds a folder in place, so it gets a copy. The install writes
   `<venv>/media-tagger-install.json` (`repo`, `version`, `commit`; `local` for a local
   build), which `update.detect()` reads to tell how the app was installed. A record from
   before releases has no version and reads as unrecorded; running the script again repairs

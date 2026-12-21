@@ -165,7 +165,7 @@ and the releases at $web can replace it."
             version=$(newest_version) || die "couldn't find the newest release at $web/releases"
         fi
         fetch_release
-        set --
+        set -- --version "$version"
     fi
     make_venv
     install_files "$@"

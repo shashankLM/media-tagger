@@ -516,6 +516,22 @@ def test_the_install_archive_command_installs_a_local_build(
     assert "HEAD isn't the id of a commit" in capsys.readouterr().err
 
 
+def test_the_install_archive_command_refuses_files_of_another_version(
+    github: FakeGitHub,
+    tmp_path: Path,
+    venv: Path,
+    pip: list[dict[str, str]],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    archive = github.save_archive(github.publish("work", FIRST), tmp_path / "release.zip")
+    command = ["install-archive", str(archive), github.repo, "--version"]
+    assert update.main([*command, "0.2.0"]) == 1
+    assert "The archive of Media Tagger 0.2.0 holds 0.1.0 instead." in capsys.readouterr().err
+    assert update.read_record(venv) is None
+    assert update.main([*command, "0.1.0"]) == 0
+    assert capsys.readouterr().out == f"Installed Media Tagger 0.1.0 from {github.repo}\n"
+
+
 def test_the_install_command_runs_from_the_downloaded_files(tmp_path: Path) -> None:
     """scripts/install.sh runs it from the release it downloaded, before the venv has it."""
     result = subprocess.run(

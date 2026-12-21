@@ -301,7 +301,8 @@ def install_archive(
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """The step scripts/install.sh hands over: ``install-archive ARCHIVE REPO [--local COMMIT]``.
+    """The step scripts/install.sh hands over:
+    ``install-archive ARCHIVE REPO [--version VERSION] [--local COMMIT]``.
 
     Every release must take this command as it is: the newest install script hands the
     archive of any release, even an older one, to that release's own updater.
@@ -318,6 +319,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     archive_command.add_argument("archive", type=Path)
     archive_command.add_argument("repo")
     archive_command.add_argument(
+        "--version", help="ARCHIVE is the release VERSION: files that say another are refused"
+    )
+    archive_command.add_argument(
         "--local",
         metavar="COMMIT",
         help="ARCHIVE is a local build of a clone at COMMIT, not a release; updates still "
@@ -325,7 +329,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     try:
-        version = install_archive(args.archive, args.repo, local=args.local)
+        version = install_archive(args.archive, args.repo, version=args.version, local=args.local)
     except UpdateError as error:
         print(f"{APP_ID}: {error}", file=sys.stderr)
         return 1

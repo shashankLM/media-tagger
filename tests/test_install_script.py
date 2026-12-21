@@ -286,6 +286,15 @@ def test_what_cant_be_installed_changes_nothing(
     assert not update.install_source().parent.exists()
 
 
+def test_a_release_whose_files_say_another_version_isnt_installed(github: FakeGitHub) -> None:
+    venv = _venv_with_pip_stand_in()
+    github.release("0.2.0", _app_files("0.1.9"))
+    result = _run(MEDIA_TAGGER_REPO=github.repo)
+    assert result.returncode == 1
+    assert "The archive of Media Tagger 0.2.0 holds 0.1.9 instead." in result.stderr
+    assert update.read_record(venv) is None
+
+
 def _git(repo: Path, *args: str) -> str:
     result = subprocess.run(
         ["git", "-C", str(repo), *args], capture_output=True, text=True, check=True
