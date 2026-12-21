@@ -63,7 +63,7 @@ main() {
     if [ -n "$notes" ]; then
         cp -- "$notes" "$work/notes.md" || die "couldn't read the notes in $notes"
     fi
-    cd -- "$(dirname -- "$0")/.."
+    CDPATH='' cd -- "$(dirname -- "$0")/.."
 
     check
     [ -n "$notes" ] || draft_notes >"$work/notes.md"

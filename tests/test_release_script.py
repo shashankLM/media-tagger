@@ -219,6 +219,22 @@ def test_make_release_keeps_its_variables_from_the_tests(clone: Clone) -> None:
     assert clone.on_origin("v0.2.0")
 
 
+def test_it_finds_the_checkout_whatever_cdpath_says(clone: Clone, tmp_path: Path) -> None:
+    (tmp_path / "decoy" / "scripts").mkdir(parents=True)
+    result = subprocess.run(
+        ["sh", "scripts/release.sh", "0.1.0", "--yes"],
+        cwd=clone.path,
+        env={**os.environ, **clone.env, "CDPATH": str(tmp_path / "decoy")},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+        start_new_session=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert clone.on_origin("v0.1.0")
+
+
 def test_a_new_version_is_committed_and_the_notes_list_what_users_notice(clone: Clone) -> None:
     clone.released("0.1.0")
     clone.commit("feat(update): install a release the user names")
