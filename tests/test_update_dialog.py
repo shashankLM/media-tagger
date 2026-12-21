@@ -218,6 +218,18 @@ def test_escape_in_the_version_field_closes_the_dialog(
     assert updater.asked == []
 
 
+def test_a_release_found_after_the_window_closed_isnt_installed(
+    qtbot: QtBot, dialog: UpdateDialog, updater: Updater
+) -> None:
+    updater.named = OLDER
+    _name(qtbot, dialog, updater, "0.1.0")
+    _click(qtbot, dialog.install_button)
+    dialog.shutdown()
+    qtbot.wait(20)
+    dialog.shutdown()
+    assert updater.asked == ["0.1.0"] and updater.applied == []
+
+
 def test_an_empty_name_asks_nothing(qtbot: QtBot, dialog: UpdateDialog, updater: Updater) -> None:
     _name(qtbot, dialog, updater, "  ")
     _click(qtbot, dialog.install_button)

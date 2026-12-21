@@ -69,6 +69,7 @@ class UpdateDialog(QDialog):
         self._busy = False
         self._updated = False
         self._choosing = False
+        self._shut = False
         self._status: update.Status | None = None
         self._jobs = JobQueue(self._work, self._finished, threads=1, parent=self)
 
@@ -135,7 +136,9 @@ class UpdateDialog(QDialog):
         self._jobs.submit(installation)
 
     def shutdown(self) -> None:
-        """Wait for a running check or install: one cut off can leave half an install."""
+        """Wait for a running check or install: one cut off can leave half an install. What
+        the wait brings is dropped, so that nothing starts once the window has gone."""
+        self._shut = True
         self._jobs.shutdown()
 
     def _button(
@@ -184,6 +187,8 @@ class UpdateDialog(QDialog):
             return error
 
     def _finished(self, job: update.Installation | update.Status | _Named, result: object) -> None:
+        if self._shut:
+            return
         self._busy = False
         if isinstance(result, update.UpdateError | JobFailed):
             reason = str(result) if isinstance(result, update.UpdateError) else result.message
