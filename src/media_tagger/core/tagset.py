@@ -146,6 +146,11 @@ class TagSet:
             raise TagSetError("This isn't a tag set: it has no list of tags.")
         if data.get("format", FORMAT) != FORMAT:
             raise TagSetError(f"This is a “{data['format']}” file, not a tag set.")
+        version = data.get("version", VERSION)
+        if not (isinstance(version, int) and version <= VERSION):
+            raise TagSetError(
+                "A newer Media Tagger made this tag set: update Media Tagger to use it."
+            )
         tags: list[Tag] = []
         seen: set[str] = set()
         for entry in data["tags"]:

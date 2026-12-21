@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import errno
+import json
 import os
 from pathlib import Path
 
 import pytest
 
-from media_tagger.core import paths
+from media_tagger.core import paths, taglog
 from media_tagger.core.media import scan
 from media_tagger.core.taglog import Annotation, TagLog
 from media_tagger.core.tagset import TagSet, TagSetError
@@ -118,6 +119,21 @@ def test_a_new_edit_clears_redo(folder: Path) -> None:
     workspace.toggle_tag(["b.jpg"], "night")
     assert workspace.can_undo
     assert not workspace.can_redo
+
+
+def test_tags_a_newer_media_tagger_wrote_are_shown_but_never_written(folder: Path) -> None:
+    writer = _open(folder, _tagset())
+    writer.toggle_tag(["a.jpg"], "night")
+    log = folder / DATA_DIR_NAME / LOG_FILE
+    newer = json.dumps({"format": taglog.FORMAT, "version": taglog.VERSION + 1})
+    log.write_text(f"{newer}\n{log.read_text(encoding='utf-8')}", encoding="utf-8")
+    before = log.read_bytes()
+    reader = Workspace.open(folder, scan(folder))
+    assert reader.newer and reader.read_only
+    assert reader.annotation("a.jpg").tags == {"night"}
+    with pytest.raises(ReadOnlyError):
+        reader.toggle_tag(["b.jpg"], "night")
+    assert log.read_bytes() == before
 
 
 def test_a_read_only_workspace_refuses_every_write(folder: Path) -> None:

@@ -41,6 +41,16 @@ def test_headers_are_ignored_wherever_they_appear() -> None:
     assert folded.skipped == 0
 
 
+def test_a_log_a_newer_format_wrote_is_read_and_marked_newer() -> None:
+    newer = json.dumps({"format": FORMAT, "version": VERSION + 1})
+    folded = fold([HEADER, _line("a.jpg", ["x"]), newer, _line("b.jpg", ["y"])])
+    assert set(folded.annotations) == {"a.jpg", "b.jpg"}
+    assert folded.newer
+    assert fold([json.dumps({"format": FORMAT}), _line("a.jpg", ["x"])]).newer
+    others = [HEADER, json.dumps({"format": "media-tagger/other", "version": VERSION + 1})]
+    assert not fold(others).newer
+
+
 def test_append_writes_one_header_then_records_with_sorted_tags(tmp_path: Path) -> None:
     path = tmp_path / "tags.jsonl"
     log = TagLog(path)

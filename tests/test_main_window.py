@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import json
 import shutil
 from dataclasses import replace
 from pathlib import Path
@@ -14,7 +15,7 @@ from PySide6.QtWidgets import QApplication, QDialog, QLabel, QMenu, QSplitter, Q
 from pytestqt.qtbot import QtBot
 
 from media_tagger import desktop, update
-from media_tagger.core import paths
+from media_tagger.core import paths, taglog
 from media_tagger.core.crop import CropRule
 from media_tagger.core.defaults import DEFAULT_TAGSET_FILE
 from media_tagger.core.taglog import Annotation, TagLog
@@ -314,6 +315,28 @@ def test_a_second_window_on_the_same_folder_is_view_only(
     second.add_tag("Snow")
     assert {name: (data / name).read_bytes() for name in before} == before
     assert window.workspace is not None and not window.workspace.read_only
+
+
+def test_tags_a_newer_media_tagger_wrote_open_view_only(
+    qtbot: QtBot, window: MainWindow, photos: Path
+) -> None:
+    log = photos / DATA_DIR_NAME / LOG_FILE
+    log.parent.mkdir()
+    newer = json.dumps({"format": taglog.FORMAT, "version": taglog.VERSION + 1})
+    record = json.dumps({"path": "p0.png", "tags": ["rain"], "reviewed": False})
+    log.write_text(f"{newer}\n{record}\n", encoding="utf-8")
+    before = log.read_bytes()
+    _open(qtbot, window, photos)
+    assert _tags(window, "p0.png") == {"rain"}
+    note = "A newer Media Tagger wrote these tags, so this window is view-only."
+    assert note in window.statusBar().currentMessage()
+    assert "View only · tags from a newer version" in _badges(window)
+    window.commands["lock"].setChecked(True)
+    window.commands["lock"].setChecked(False)
+    assert note in window.statusBar().currentMessage()
+    assert not window.commands["tag_2"].isEnabled()
+    qtbot.keyClick(window.library.view, Qt.Key.Key_2)
+    assert log.read_bytes() == before
 
 
 def test_reload_takes_over_once_the_other_window_closes(
