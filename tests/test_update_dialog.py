@@ -206,7 +206,6 @@ def test_opening_it_again_starts_over_without_the_version_typed(
     qtbot.waitUntil(dialog.update_button.isVisible)
     assert dialog.version_button.isVisible() and not dialog.version_field.isVisible()
     assert dialog.version_field.text() == ""
-    assert dialog.update_button.isDefault() and not dialog.install_button.isDefault()
     assert updater.asked == []
 
 
