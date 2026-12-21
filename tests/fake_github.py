@@ -74,13 +74,6 @@ class FakeGitHub:
         shas = [sha for sha, _, _ in self.history]
         if path == f"{api}/commits/main" and shas:
             return 200, {}, shas[-1].encode()
-        if path.startswith(f"{api}/commits/") and path.rsplit("/", 1)[1] in shas:
-            return 200, {}, json.dumps(self._entry(shas.index(path.rsplit("/", 1)[1]))).encode()
-        if path.startswith(f"{api}/compare/"):
-            base, _, head = path.rsplit("/", 1)[1].partition("...")
-            if base in shas and head in shas:
-                listed = [self._entry(i) for i in range(shas.index(base) + 1, shas.index(head) + 1)]
-                return 200, {}, json.dumps({"status": "ahead", "commits": listed}).encode()
         archive_prefix = f"/{OWNER}/{NAME}/archive/"
         if path.startswith(archive_prefix) and path.endswith(".zip"):
             # GitHub sends archives on to codeload.github.com.
@@ -92,10 +85,6 @@ class FakeGitHub:
             if ref in shas:
                 return 200, {}, self.archive(ref)
         return 404, {}, json.dumps({"message": "Not Found"}).encode()
-
-    def _entry(self, index: int) -> dict[str, object]:
-        sha, message, _ = self.history[index]
-        return {"sha": sha, "commit": {"message": f"{message}\n\nMore about it."}}
 
     def _handler(self) -> type[BaseHTTPRequestHandler]:
         github = self

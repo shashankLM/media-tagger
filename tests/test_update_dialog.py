@@ -11,18 +11,12 @@ from pytestqt.qtbot import QtBot
 
 from media_tagger.theme.manager import ThemeManager
 from media_tagger.ui.update_dialog import UpdateDialog
-from media_tagger.update import Commit, Installation, Method, Status, UpdateError
+from media_tagger.update import Installation, Method, Status, UpdateError
 
 pytestmark = pytest.mark.gui
 
 CHECKOUT = Installation(Method.CHECKOUT, Path("/checkout"))
-BEHIND = Status(
-    CHECKOUT,
-    "https://example.com/media-tagger.git",
-    "a" * 40,
-    "b" * 40,
-    (Commit("bbbbbbb", "Fix the thing"), Commit("ccccccc", "Add the thing")),
-)
+BEHIND = Status(CHECKOUT, "a" * 40, "b" * 40, available=True)
 
 
 class Updater:
@@ -31,7 +25,7 @@ class Updater:
     def __init__(self) -> None:
         self.installation = CHECKOUT
         self.status: Status | UpdateError = BEHIND
-        self.outcome: str | UpdateError = BEHIND.latest
+        self.outcome: str | UpdateError = BEHIND.target
         self.checks = 0
         self.applied: list[Status] = []
 
@@ -74,22 +68,21 @@ def _update(qtbot: QtBot, dialog: UpdateDialog) -> None:
     _click(qtbot, dialog.update_button)
 
 
-def test_new_commits_are_listed_installed_and_followed_by_a_restart(
+def test_an_update_is_offered_installed_and_followed_by_a_restart(
     qtbot: QtBot, dialog: UpdateDialog, updater: Updater
 ) -> None:
     dialog.start()
     qtbot.waitUntil(dialog.update_button.isVisible)
-    assert dialog.message.text() == (
-        "2 new commits on main at https://example.com/media-tagger.git:"
-    )
-    assert dialog.commits.toPlainText() == "bbbbbbb  Fix the thing\nccccccc  Add the thing"
+    assert dialog.message.text() == "An update is available."
+    assert not dialog.note.isVisible()
+    assert dialog.update_button.text() == "Update to latest"
     assert dialog.update_button.isDefault()
+    assert dialog.close_button.text() == "Cancel"
     _click(qtbot, dialog.update_button)
     qtbot.waitUntil(dialog.restart_button.isVisible)
     assert updater.applied == [BEHIND]
-    assert dialog.message.text() == (
-        "Updated to bbbbbbb. Restart Media Tagger to use the new version."
-    )
+    assert dialog.message.text() == "Updated. Restart Media Tagger to use the new version."
+    assert dialog.close_button.text() == "Close"
     with qtbot.waitSignal(dialog.restart_requested, timeout=1000):
         _click(qtbot, dialog.restart_button)
 
@@ -110,17 +103,18 @@ def test_work_in_the_way_is_explained_and_no_update_offered(
     updater.status = replace(BEHIND, blocker="/checkout is on work, not main.")
     dialog.start()
     qtbot.waitUntil(dialog.note.isVisible)
+    assert dialog.message.text() == "An update is available."
     assert dialog.note.text() == "/checkout is on work, not main."
-    assert dialog.commits.isVisible()
     assert not dialog.update_button.isVisible()
+    assert dialog.close_button.text() == "Close"
 
 
 def test_nothing_new_says_up_to_date(qtbot: QtBot, dialog: UpdateDialog, updater: Updater) -> None:
-    updater.status = replace(BEHIND, commits=())
+    updater.status = replace(BEHIND, target=BEHIND.current, available=False)
     dialog.start()
-    qtbot.waitUntil(dialog.retry_button.isVisible)
-    assert dialog.message.text() == "Media Tagger is up to date (aaaaaaa)."
-    assert not dialog.commits.isVisible() and not dialog.update_button.isVisible()
+    qtbot.waitUntil(lambda: dialog.message.text() == "Media Tagger is up to date.")
+    assert not dialog.update_button.isVisible() and not dialog.retry_button.isVisible()
+    assert dialog.close_button.text() == "Close"
 
 
 def test_a_failed_check_says_why_and_can_be_tried_again(

@@ -88,28 +88,18 @@ class Installation:
 
 
 @dataclass(frozen=True)
-class Commit:
-    short: str
-    subject: str
-
-
-@dataclass(frozen=True)
 class Status:
-    """The remote's main, against what runs now."""
+    """What an update would install, against what runs now."""
 
     installation: Installation
-    #: The remote's URL, to say where updates come from.
-    remote: str
+    #: What runs now.
     current: str
-    latest: str
-    #: On the remote's main but not in ``current``, newest first.
-    commits: tuple[Commit, ...]
-    #: Why the clone can't move to ``latest``; empty when it can.
+    #: What an update installs.
+    target: str
+    #: Whether ``target`` is new to this installation.
+    available: bool
+    #: Why the clone can't move to ``target``; empty when it can.
     blocker: str = ""
-
-    @property
-    def up_to_date(self) -> bool:
-        return not self.commits
 
 
 def detect() -> Installation:
@@ -192,29 +182,29 @@ def check(installation: Installation) -> Status:
         failure=f"Couldn't get {BRANCH} from {remote}",
         timeout=_FETCH_TIMEOUT_S,
     )
-    latest = _commit(clone, TRACKING)
+    target = _commit(clone, TRACKING)
     head = _commit(clone, "HEAD")
-    commits = _log(clone, f"{head}..{latest}")
-    blocker = _blocker(clone, head, latest) if commits else ""
-    return Status(installation, remote, head, latest, commits, blocker)
+    available = int(_git(clone, "rev-list", "--count", f"{head}..{target}")) > 0
+    blocker = _blocker(clone, head, target) if available else ""
+    return Status(installation, head, target, available, blocker)
 
 
 def apply(status: Status, *, quiet: bool = True) -> str:
-    """Bring the installation to ``status.latest``, and return that commit.
+    """Bring the installation to ``status.target``, and return that commit.
 
     ``quiet`` keeps pip's output for the error message rather than printing it.
     """
     installation = status.installation
     if installation.method is Method.USER_INSTALL:
         repo, _ = _archive_of(installation)
-        return download(repo, status.latest, quiet=quiet)
+        return download(repo, status.target, quiet=quiet)
     clone = _clone_of(installation)
-    blocker = _blocker(clone, _commit(clone, "HEAD"), status.latest)
+    blocker = _blocker(clone, _commit(clone, "HEAD"), status.target)
     if blocker:
         raise UpdateError(blocker)
     moved = f"Couldn't move {clone} to the new {BRANCH}"
-    _git(clone, "merge", "--ff-only", "--quiet", status.latest, failure=moved)
-    return status.latest
+    _git(clone, "merge", "--ff-only", "--quiet", status.target, failure=moved)
+    return status.target
 
 
 def download(repo: str, commit: str, *, quiet: bool = False) -> str:
@@ -277,9 +267,9 @@ def _clone_of(installation: Installation) -> Path:
     return clone
 
 
-def _blocker(clone: Path, head: str, latest: str) -> str:
-    """Why ``clone`` can't move from ``head`` to ``latest`` without losing work, if it can't."""
-    if head == latest:
+def _blocker(clone: Path, head: str, target: str) -> str:
+    """Why ``clone`` can't move from ``head`` to ``target`` without losing work, if it can't."""
+    if head == target:
         return ""
     switch = f"git -C {shlex.quote(str(clone))} switch {BRANCH}"
     branch = _git(clone, "rev-parse", "--abbrev-ref", "HEAD")
@@ -289,7 +279,7 @@ def _blocker(clone: Path, head: str, latest: str) -> str:
         return f"{clone} is on {branch}, not {BRANCH}. Switch it to {BRANCH} to update: {switch}"
     if _git(clone, "status", "--porcelain", "--untracked-files=no"):
         return f"{clone} has changes that aren't committed. Commit or undo them to update."
-    ahead = int(_git(clone, "rev-list", "--count", f"{latest}..HEAD"))
+    ahead = int(_git(clone, "rev-list", "--count", f"{target}..HEAD"))
     if ahead:
         commits = "a commit" if ahead == 1 else f"{ahead} commits"
         return (
@@ -320,12 +310,11 @@ def _archive_of(installation: Installation) -> tuple[str, str]:
 
 
 def _check_archive(installation: Installation) -> Status:
-    """Ask GitHub for the newest main, and the commits on it that the install lacks."""
+    """Ask GitHub for the newest main, against the commit installed."""
     repo, current = _archive_of(installation)
-    web, api, slug = _github(repo)
+    _, api, slug = _github(repo)
     latest = _latest(api, slug)
-    commits = () if latest == current else _new_commits(api, slug, current, latest)
-    return Status(installation, web, current, latest, commits)
+    return Status(installation, current, latest, latest != current)
 
 
 def _github(repo: str) -> tuple[str, str, str]:
@@ -351,27 +340,6 @@ def _latest(api: str, slug: str) -> str:
     if not _SHA.fullmatch(commit):
         raise UpdateError(f"GitHub didn't say which commit is the newest on {slug}'s {BRANCH}.")
     return commit
-
-
-def _new_commits(api: str, slug: str, current: str, latest: str) -> tuple[Commit, ...]:
-    """The commits ``latest`` has and ``current`` doesn't, newest first.
-
-    GitHub can't compare with a commit it doesn't know, such as one a force-push dropped:
-    then the list holds ``latest`` alone.
-    """
-    json_type = "application/vnd.github+json"
-    answer = _download(f"{api}/repos/{slug}/compare/{current}...{latest}", json_type, missing=b"")
-    try:
-        if answer:
-            listed = json.loads(answer)["commits"]
-        else:
-            listed = [json.loads(_download(f"{api}/repos/{slug}/commits/{latest}", json_type))]
-        return tuple(
-            Commit(entry["sha"][:7], entry["commit"]["message"].partition("\n")[0])
-            for entry in reversed(listed)
-        )
-    except (ValueError, KeyError, TypeError, AttributeError) as error:
-        raise UpdateError(f"Couldn't read GitHub's list of commits on {slug}: {error}") from error
 
 
 def _download(url: str, accept: str, *, missing: bytes | None = None) -> bytes:
@@ -457,11 +425,6 @@ def _commit(repo: Path, revision: str) -> str:
         f"{revision}^{{commit}}",
         failure=f"{repo} has no commit {revision}",
     )
-
-
-def _log(repo: Path, revisions: str) -> tuple[Commit, ...]:
-    output = _git(repo, "log", "--format=%h%x1f%s", revisions)
-    return tuple(Commit(*line.split("\x1f", 1)) for line in output.splitlines())
 
 
 def _git(repo: Path, *args: str, failure: str = "", timeout: float = _GIT_TIMEOUT_S) -> str:

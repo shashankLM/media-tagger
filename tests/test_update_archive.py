@@ -23,7 +23,7 @@ import pytest
 from fake_github import API, NAME, OWNER, FakeGitHub
 
 from media_tagger import APP_ID, __version__, app, update
-from media_tagger.update import Commit, Installation, Method, Status, UpdateError
+from media_tagger.update import Installation, Method, Status, UpdateError
 
 ROOT = Path(__file__).resolve().parents[1]
 FIRST = {"pyproject.toml": "[project]\n", "scripts/install.sh": "#!/bin/sh\n"}
@@ -232,17 +232,12 @@ def test_a_failed_pip_install_says_why_and_records_nothing(
     assert not update.install_source().exists()
 
 
-def test_check_lists_what_main_has_that_the_install_lacks_newest_first(
-    github: FakeGitHub, installed: Installation
-) -> None:
+def test_check_offers_the_newest_main(github: FakeGitHub, installed: Installation) -> None:
     github.publish("second", SECOND)
     third = github.publish("third", SECOND)
     status = update.check(installed)
-    assert status.remote == github.web
-    assert (status.current, status.latest) == (installed.installed, third)
-    assert [commit.subject for commit in status.commits] == ["third", "second"]
-    assert status.commits[0] == Commit(third[:7], "third")
-    assert status.blocker == ""
+    assert (status.current, status.target) == (installed.installed, third)
+    assert status.available and status.blocker == ""
 
 
 def test_an_install_of_the_newest_main_costs_github_one_question(
@@ -250,8 +245,8 @@ def test_an_install_of_the_newest_main_costs_github_one_question(
 ) -> None:
     github.requests.clear()
     status = update.check(installed)
-    assert status.up_to_date
-    assert status.latest == installed.installed
+    assert not status.available
+    assert status.target == installed.installed
     assert [(seen.path, seen.accept) for seen in github.requests] == [
         (f"{API}/commits/main", "application/vnd.github.sha")
     ]
@@ -267,7 +262,7 @@ def test_apply_downloads_the_newest_main_and_installs_it(
     assert not update.install_source().with_name("source.old").exists()
     after = update.read_record(venv)
     assert after == replace(installed, installed=second)
-    assert update.check(after).up_to_date
+    assert not update.check(after).available
     paths = [seen.path for seen in github.requests]
     assert f"/{OWNER}/{NAME}/archive/{second}.zip" in paths
     assert f"/codeload/{second}.zip" in paths
@@ -279,14 +274,6 @@ def test_github_hears_only_the_name_and_version_of_the_app(
     github.publish("second", SECOND)
     update.apply(update.check(installed))
     assert {seen.agent for seen in github.requests} == {f"media-tagger/{__version__}"}
-
-
-def test_a_commit_github_cant_compare_lists_the_newest_main_alone(
-    github: FakeGitHub, installed: Installation
-) -> None:
-    second = github.publish("second", SECOND)
-    dropped = replace(installed, installed="0" * 40)
-    assert update.check(dropped).commits == (Commit(second[:7], "second"),)
 
 
 def test_github_refusing_says_why(github: FakeGitHub, installed: Installation) -> None:
@@ -332,7 +319,7 @@ def test_github_com_is_asked_on_its_api_host_and_downloaded_from_its_site(
     with pytest.raises(UpdateError, match=r"Couldn't reach api\.github\.com: offline"):
         update.check(installation)
     with pytest.raises(UpdateError, match=r"Couldn't reach github\.com: offline"):
-        update.apply(Status(installation, repo, "0" * 40, commit, (Commit(commit[:7], "new"),)))
+        update.apply(Status(installation, "0" * 40, commit, available=True))
     assert asked == [
         "https://api.github.com/repos/someone/media-tagger/commits/main",
         f"https://github.com/someone/media-tagger/archive/{commit}.zip",
@@ -375,8 +362,11 @@ def test_the_update_option_updates_the_install_without_git(
 ) -> None:
     second = github.publish("second", SECOND)
     assert app.main(["--update"]) == 0
-    out = capsys.readouterr().out
-    assert f"1 new commit on main at {github.web}:\n  {second[:7]}  second\n" in out
-    assert out.endswith(f"Updated to {second[:7]}. Restart Media Tagger to use it.\n")
+    assert capsys.readouterr().out == (
+        "Checking for updates…\n"
+        "An update is available.\n"
+        "Updated. Restart Media Tagger to use the new version.\n"
+    )
+    assert update.detect() == replace(installed, installed=second)
     assert app.main(["--update"]) == 0
-    assert capsys.readouterr().out.endswith(f"Media Tagger is up to date ({second[:7]}).\n")
+    assert capsys.readouterr().out == "Checking for updates…\nMedia Tagger is up to date.\n"

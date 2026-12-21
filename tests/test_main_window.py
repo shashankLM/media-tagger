@@ -875,12 +875,10 @@ def started(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
 def new_commit(monkeypatch: pytest.MonkeyPatch) -> update.Status:
     """An updater that finds one new commit and installs it without fail."""
     installation = update.Installation(update.Method.CHECKOUT, Path("/checkout"))
-    status = update.Status(
-        installation, "https://example.com/m.git", "a" * 40, "b" * 40, (update.Commit("b", "Fix"),)
-    )
+    status = update.Status(installation, "a" * 40, "b" * 40, available=True)
     monkeypatch.setattr(update, "detect", lambda: installation)
     monkeypatch.setattr(update, "check", lambda _installation: status)
-    monkeypatch.setattr(update, "apply", lambda _status: status.latest)
+    monkeypatch.setattr(update, "apply", lambda _status: status.target)
     return status
 
 

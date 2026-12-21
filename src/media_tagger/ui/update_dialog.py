@@ -1,4 +1,4 @@
-"""Help > Update Media Tagger…: what is new on main, installing it, and a restart to use it.
+"""Help > Update Media Tagger…: whether an update exists, installing it, and a restart.
 
 Checking and installing run on a worker thread, and each answer becomes the dialog's new
 state. Closing the dialog doesn't stop an install; opening it again shows how it went. Once
@@ -10,12 +10,10 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QFontDatabase
 from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QLabel,
-    QPlainTextEdit,
     QProgressBar,
     QPushButton,
     QVBoxLayout,
@@ -25,7 +23,6 @@ from PySide6.QtWidgets import (
 from media_tagger import APP_NAME, update
 from media_tagger.media.jobs import JobFailed, JobQueue
 from media_tagger.theme.manager import ThemeManager
-from media_tagger.ui.text import plural
 
 
 class UpdateDialog(QDialog):
@@ -58,11 +55,6 @@ class UpdateDialog(QDialog):
         self._progress = QProgressBar()
         self._progress.setRange(0, 0)
         self._progress.setTextVisible(False)
-        self.commits = QPlainTextEdit()
-        self.commits.setReadOnly(True)
-        font = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
-        font.setPointSizeF(theme.metrics.pt())
-        self.commits.setFont(font)
         self.note = QLabel()
         self.note.setWordWrap(True)
         self.note.setObjectName("Dim")
@@ -70,20 +62,19 @@ class UpdateDialog(QDialog):
         self.note.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
 
         buttons = QDialogButtonBox()
-        self.update_button = self._button(buttons, "Update", self._start_update)
+        self.update_button = self._button(buttons, "Update to latest", self._start_update)
         self.restart_button = self._button(buttons, "Restart now", self.restart_requested.emit)
         self.retry_button = self._button(buttons, "Check again", self.start)
-        close = buttons.addButton(QDialogButtonBox.StandardButton.Close)
-        close.clicked.connect(self.close)
+        self.close_button = buttons.addButton(QDialogButtonBox.StandardButton.Close)
+        self.close_button.clicked.connect(self.close)
 
         layout = QVBoxLayout(self)
         layout.addWidget(self.message)
         layout.addWidget(self._progress)
-        layout.addWidget(self.commits, 1)
         layout.addWidget(self.note)
-        layout.addStretch(0)
+        layout.addStretch(1)
         layout.addWidget(buttons)
-        self.resize(theme.metrics.px(560), theme.metrics.px(380))
+        self.resize(theme.metrics.px(460), theme.metrics.px(170))
         self._show("")
 
     def start(self) -> None:
@@ -115,7 +106,7 @@ class UpdateDialog(QDialog):
         if status is None or self._busy:
             return
         self._busy = True
-        self._show("Updating…", busy=True, commits=self.commits.toPlainText())
+        self._show("Updating…", busy=True)
         self._jobs.submit(status)
 
     def _work(self, job: update.Installation | update.Status) -> object:
@@ -139,30 +130,20 @@ class UpdateDialog(QDialog):
             self._show_status(result)
         elif isinstance(result, str):
             self._updated = True
-            self._show(
-                f"Updated to {result[:7]}. Restart {APP_NAME} to use the new version.",
-                restart=True,
-            )
+            self._show(f"Updated. Restart {APP_NAME} to use the new version.", restart=True)
 
     def _show_status(self, status: update.Status) -> None:
         self._status = status
-        if status.up_to_date:
-            self._show(f"{APP_NAME} is up to date ({status.current[:7]}).", retry=True)
+        if not status.available:
+            self._show(f"{APP_NAME} is up to date.")
             return
-        commits = "\n".join(f"{commit.short}  {commit.subject}" for commit in status.commits)
-        self._show(
-            f"{plural(len(status.commits), 'new commit')} on {update.BRANCH} at {status.remote}:",
-            commits=commits,
-            note=status.blocker,
-            can_update=not status.blocker,
-        )
+        self._show("An update is available.", note=status.blocker, can_update=not status.blocker)
 
     def _show(
         self,
         message: str,
         *,
         busy: bool = False,
-        commits: str = "",
         note: str = "",
         can_update: bool = False,
         restart: bool = False,
@@ -170,13 +151,12 @@ class UpdateDialog(QDialog):
     ) -> None:
         self.message.setText(message)
         self._progress.setVisible(busy)
-        self.commits.setPlainText(commits)
-        self.commits.setVisible(bool(commits))
         self.note.setText(note)
         self.note.setVisible(bool(note))
         self.update_button.setVisible(can_update)
         self.restart_button.setVisible(restart)
         self.retry_button.setVisible(retry)
+        self.close_button.setText("Cancel" if can_update else "Close")
         default = self.restart_button if restart else self.update_button if can_update else None
         for button in (self.update_button, self.restart_button):
             button.setDefault(button is default)
