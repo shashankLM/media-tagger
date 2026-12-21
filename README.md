@@ -104,7 +104,7 @@ install again either way.
 
 ```bash
 make deb                           # fresh venv, tests, PyInstaller
-sudo apt install ./dist/media-tagger_0.1.0_amd64.deb
+sudo apt install ./dist/media-tagger_<version>_amd64.deb    # the file make deb names
 ```
 
 The package puts a self-contained bundle (Python, Qt and the app) in `/opt/media-tagger`,
@@ -118,7 +118,7 @@ restart the app. Help > Update Media Tagger… shows these steps too:
 
 ```bash
 make deb
-sudo apt install --reinstall ./dist/media-tagger_0.1.0_amd64.deb
+sudo apt install --reinstall ./dist/media-tagger_<version>_amd64.deb
 ```
 
 apt skips a package whose version is already installed, hence `--reinstall` while the

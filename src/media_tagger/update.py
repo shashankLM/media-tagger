@@ -176,8 +176,9 @@ def manual_steps(installation: Installation) -> str:
             "package again in a clone of the repository and install it over this one:\n\n"
             "    git pull\n"
             "    make deb\n"
-            f"    sudo apt install --reinstall ./dist/{APP_ID}_{__version__}_{arch}.deb\n\n"
-            "The user install needs no sudo and updates itself: see scripts/install.sh."
+            f"    sudo apt install --reinstall ./dist/{APP_ID}_<version>_{arch}.deb\n\n"
+            "with the version make deb names, the one pulled. The user install needs no sudo "
+            "and updates itself: see scripts/install.sh."
         )
     if installation.method is Method.OTHER:
         return (

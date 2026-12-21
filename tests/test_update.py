@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from media_tagger import __version__, app, update
+from media_tagger import app, update
 from media_tagger.update import BRANCH, Installation, Method, UpdateError
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -173,7 +173,7 @@ def test_only_the_top_of_a_git_clone_updates(tmp_path: Path, checkout: Installat
 def test_installations_that_cant_update_themselves_say_how() -> None:
     package = update.manual_steps(Installation(Method.PACKAGE))
     assert "make deb" in package
-    assert f"sudo apt install --reinstall ./dist/media-tagger_{__version__}_" in package
+    assert "make deb\n    sudo apt install --reinstall ./dist/media-tagger_<version>_" in package
     assert f"{sys.executable} -m pip install ." in update.manual_steps(Installation(Method.OTHER))
     assert update.manual_steps(Installation(Method.CHECKOUT, ROOT)) == ""
     with pytest.raises(UpdateError, match="make deb"):
