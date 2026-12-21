@@ -3,7 +3,8 @@
 ENV    ?=
 PYTHON ?= $(shell scripts/env-python.sh $(ENV))
 
-.PHONY: help dev bin run install test lint format clean install-desktop uninstall-desktop deb
+.PHONY: help dev bin run install test lint format clean install-desktop uninstall-desktop deb \
+	release
 
 help:  ## List the targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z-]+:.*## / {printf "  %-18s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -28,6 +29,9 @@ uninstall-desktop:  ## Remove Media Tagger from your app menu
 
 deb:  ## Build dist/media-tagger_<version>_<arch>.deb (fresh venv, tests, PyInstaller)
 	packaging/build-deb.sh $(PYTHON)
+
+release:  ## Release VERSION=0.2.0 from main: tag, push, publish on GitHub (NOTES=file: its notes)
+	sh scripts/release.sh $(VERSION) $(if $(NOTES),--notes $(NOTES))
 
 test:  ## Run the test suite (offscreen, no network)
 	$(PYTHON) -m pytest
