@@ -53,7 +53,7 @@ main() {
         shift
     done
     [ -n "$version" ] || refuse_usage
-    printf '%s\n' "$version" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' ||
+    printf '%s\n' "$version" | grep -Eqx '(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)' ||
         die "$version isn't a version, such as 0.2.0"
     if [ "$assume_yes" = 0 ] && ! { true </dev/tty; } 2>/dev/null; then
         die "there is no terminal to ask on: run it again with --yes"

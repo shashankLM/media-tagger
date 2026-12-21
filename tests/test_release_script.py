@@ -312,6 +312,7 @@ def _released_later(clone: Clone) -> None:
     ("arrange", "args", "env", "message"),
     [
         (None, ["0.2", "--yes"], {}, "0.2 isn't a version, such as 0.2.0"),
+        (None, ["0.2.00", "--yes"], {}, "0.2.00 isn't a version"),
         (None, ["0.2.0"], {}, "there is no terminal to ask on: run it again with --yes"),
         (_on_a_branch, ["0.2.0", "--yes"], {}, "releases come from main: check it out"),
         (_changed, ["0.2.0", "--yes"], {}, "commit or stash the changes first"),
@@ -328,6 +329,7 @@ def _released_later(clone: Clone) -> None:
     ],
     ids=[
         "not a version",
+        "leading zero",
         "no terminal",
         "on a branch",
         "changes",
