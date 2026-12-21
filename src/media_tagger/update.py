@@ -443,13 +443,14 @@ def _github(repo: str) -> tuple[str, str, str]:
     """
     url = urllib.parse.urlsplit(repo.removesuffix("/").removesuffix(".git"))
     parts = url.path.strip("/").split("/")
-    if url.scheme not in ("http", "https") or not url.netloc or len(parts) < 2:
+    host = url.netloc.rpartition("@")[2]
+    if url.scheme not in ("http", "https") or not host or len(parts) < 2:
         raise UpdateError(f"{repo} isn't the web address of a GitHub repository.")
-    web = f"{url.scheme}://{url.netloc}/{'/'.join(parts)}"
-    if url.netloc == "github.com":
+    web = f"{url.scheme}://{host}/{'/'.join(parts)}"
+    if url.hostname == "github.com":
         api = "https://api.github.com"
     else:
-        api = f"{url.scheme}://{url.netloc}/api/v3"
+        api = f"{url.scheme}://{host}/api/v3"
     return web, api, "/".join(parts[-2:])
 
 

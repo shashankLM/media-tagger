@@ -348,10 +348,12 @@ def clone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return clone.resolve()
 
 
+_GITHUB_REPO = "https://github.com/someone/media-tagger.git"
+
+
 def _local_build(commit: str) -> Installation:
-    repo = "https://github.com/someone/media-tagger.git"
     return Installation(
-        Method.USER_INSTALL, installed=commit, repo=repo, version="0.3.0", local=True
+        Method.USER_INSTALL, installed=commit, repo=_GITHUB_REPO, version="0.3.0", local=True
     )
 
 
@@ -386,6 +388,43 @@ def test_local_with_a_commit_installs_that_commit_alone(clone: Path) -> None:
     assert "It is built from HEAD, and the releases at" in result.stdout
     assert (update.install_source() / "pyproject.toml").read_text() == "# 0.3.0\n"
     assert update.read_record(venv) == _local_build(head)
+
+
+@pytest.mark.parametrize(
+    ("origin", "recorded"),
+    [
+        ("ssh://git@github.com/someone/media-tagger.git", _GITHUB_REPO),
+        ("git@github.com:someone/media-tagger.git", _GITHUB_REPO),
+        ("https://me:ghp_secret@github.com/someone/media-tagger.git", _GITHUB_REPO),
+        (
+            "git@github-work:someone/media-tagger.git",
+            "https://github.com/shashankLM/media-tagger.git",
+        ),
+    ],
+    ids=["ssh", "scp", "token", "host alias"],
+)
+def test_a_local_build_takes_the_origin_as_a_web_address_without_credentials(
+    clone: Path, origin: str, recorded: str
+) -> None:
+    venv = _venv_with_pip_stand_in()
+    _git(clone, "remote", "set-url", "origin", origin)
+    result = _run("--local=HEAD", script=clone / "scripts" / "install.sh")
+    assert result.returncode == 0, result.stderr
+    installed = update.read_record(venv)
+    assert installed is not None and installed.repo == recorded
+    assert "ghp_secret" not in result.stdout + result.stderr
+
+
+def test_a_repository_given_with_credentials_is_recorded_without_them(
+    github: FakeGitHub,
+) -> None:
+    venv = _venv_with_pip_stand_in()
+    first = github.release("0.1.0", _app_files("0.1.0"))
+    given = github.repo.replace("http://", "http://me:ghp_secret@")
+    result = _run(MEDIA_TAGGER_REPO=given)
+    assert result.returncode == 0, result.stderr
+    assert update.read_record(venv) == _installed("0.1.0", first, github)
+    assert "ghp_secret" not in result.stdout + result.stderr
 
 
 def test_local_wants_a_clone_and_a_commit_it_has(clone: Path) -> None:

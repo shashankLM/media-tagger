@@ -123,12 +123,9 @@ install_app() {
         die "Media Tagger downloads with curl or wget, and neither is installed. Install one \
 of them, then run this again."
     fi
-    repo=${MEDIA_TAGGER_REPO:-$(here_remote || recorded repo || say "$DEFAULT_REPO")}
-    case $repo in
-    http://* | https://*) ;;
-    *) die "Media Tagger downloads from GitHub, and $repo isn't a web address. Set \
-MEDIA_TAGGER_REPO to the repository's address on GitHub." ;;
-    esac
+    given=${MEDIA_TAGGER_REPO:-$(here_remote || recorded repo || say "$DEFAULT_REPO")}
+    repo=$(web_address "$given") || die "Media Tagger downloads from GitHub, and $given isn't a \
+web address. Set MEDIA_TAGGER_REPO to the repository's address on GitHub."
     web=${repo%.git}
     version=""
     wanted="the newest Media Tagger"
@@ -186,15 +183,28 @@ here_clone() {
     say "$here"
 }
 
-# The repository the clone this script runs from came from, if it runs from one, as a web
-# address: a clone made over SSH names GitHub in a form downloads can't use.
+# The repository the clone this script runs from came from, if it runs from one and that is
+# on the web.
 here_remote() {
     here=$(here_clone) || return 1
     remote=$(git -C "$here" remote get-url origin 2>/dev/null) || return 1
-    case $remote in
-    git@github.com:*) say "https://github.com/${remote#git@github.com:}" ;;
-    *) say "$remote" ;;
+    web_address "$remote"
+}
+
+# The repository $1 names, as a web address without credentials, if it has one: a clone made
+# over SSH names GitHub in a form downloads can't use, and a token mustn't reach the record.
+web_address() {
+    case $1 in
+    git@github.com:*) address=https://github.com/${1#git@github.com:} ;;
+    ssh://git@github.com/*) address=https://github.com/${1#ssh://git@github.com/} ;;
+    http://* | https://*) address=$1 ;;
+    *) return 1 ;;
     esac
+    rest=${address#*://}
+    case ${rest%%/*} in
+    *@*) address=${address%%://*}://${rest#*@} ;;
+    esac
+    say "$address"
 }
 
 # Prints the value of $1 in the install's record, if the install has one.

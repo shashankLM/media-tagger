@@ -140,6 +140,15 @@ def test_a_record_whose_local_mark_is_no_yes_or_no_reads_as_unrecorded(venv: Pat
     assert update.detect() == Installation(Method.USER_INSTALL)
 
 
+def test_credentials_in_the_recorded_repository_stay_out_of_its_addresses(
+    github: FakeGitHub, installed: Installation
+) -> None:
+    github.release("0.2.0", SECOND)
+    with_token = replace(installed, repo=github.repo.replace("http://", "http://me:ghp_secret@"))
+    status = update.check(with_token)
+    assert (status.target, status.available) == ("0.2.0", True)
+
+
 def _without_comment(archive: Path) -> None:
     with zipfile.ZipFile(archive, "a") as files:
         files.comment = b""
@@ -430,8 +439,16 @@ def test_a_repository_without_a_web_address_cant_update_without_git(
         update.check(replace(installed, repo="git@github.com:someone/media-tagger.git"))
 
 
+@pytest.mark.parametrize(
+    ("repo", "host"),
+    [
+        ("https://github.com/someone/media-tagger.git", "github.com"),
+        ("https://me:ghp_secret@GitHub.com/someone/media-tagger.git", "GitHub.com"),
+    ],
+    ids=["plain", "credentials"],
+)
 def test_github_com_is_asked_on_its_api_host_and_downloaded_from_its_site(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, repo: str, host: str
 ) -> None:
     asked: list[str] = []
 
@@ -440,15 +457,14 @@ def test_github_com_is_asked_on_its_api_host_and_downloaded_from_its_site(
         raise urllib.error.URLError("offline")
 
     monkeypatch.setattr(urllib.request, "urlopen", offline)
-    repo = "https://github.com/someone/media-tagger.git"
     installation = Installation(Method.USER_INSTALL, installed="0" * 40, repo=repo, version="0.1.0")
     with pytest.raises(UpdateError, match=r"Couldn't reach api\.github\.com: offline"):
         update.check(installation)
-    with pytest.raises(UpdateError, match=r"Couldn't reach github\.com: offline"):
+    with pytest.raises(UpdateError, match=rf"Couldn't reach {host}: offline"):
         update.apply(Status(installation, "0.1.0", "0.2.0", available=True))
     assert asked == [
         "https://api.github.com/repos/someone/media-tagger/releases/latest",
-        "https://github.com/someone/media-tagger/archive/refs/tags/v0.2.0.zip",
+        f"https://{host}/someone/media-tagger/archive/refs/tags/v0.2.0.zip",
     ]
 
 
