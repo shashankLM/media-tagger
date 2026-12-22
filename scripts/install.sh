@@ -813,7 +813,6 @@ Media Tagger?"
             rm -f -- "$entry" "$icon"
         fi
     fi
-    rm -rf -- "$venv" "$source_dir"
     removed="Media Tagger"
     if [ -n "$uv" ]; then
         remove_uv
@@ -823,6 +822,9 @@ Media Tagger?"
             removed="Media Tagger and uv"
         fi
     fi
+    # The venv and the release copy go after uv's Python: should uv fail to remove it, the same
+    # command can run again, from the release copy, and find that Python through the venv.
+    rm -rf -- "$venv" "$source_dir"
     rm -f -- "$downloaded_uv"
     rmdir -- "$app_dir" 2>/dev/null || true
     outcome "Removed $removed. Settings and tags are kept."

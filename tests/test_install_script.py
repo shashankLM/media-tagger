@@ -968,11 +968,12 @@ def test_uninstall_leaves_a_uv_the_install_didnt_download(
         assert path.exists(), path
 
 
-def test_when_uv_cant_remove_its_python_the_uninstall_says_why_and_keeps_uv(
+def test_when_uv_cant_remove_its_python_the_uninstall_says_why_and_can_run_again(
     isolated_home: Path, tmp_path: Path, temp_folder: Path
 ) -> None:
     installed = _UserInstall(isolated_home)
-    pythons = _downloaded_uv(installed, tmp_path / "uv.log")
+    uv_log = tmp_path / "uv.log"
+    pythons = _downloaded_uv(installed, uv_log)
     (installed.bin / "uv").write_text(
         "#!/bin/sh\n"
         f'[ "$1 $2" = "python dir" ] && echo {shlex.quote(str(pythons))} && exit 0\n'
@@ -989,6 +990,11 @@ def test_when_uv_cant_remove_its_python_the_uninstall_says_why_and_keeps_uv(
         f"Log of this install, for what went wrong: {log}\n"
     )
     assert (installed.bin / "uv").is_file() and installed.downloaded_uv.is_file()
+    _uv_stand_in(installed.bin / "uv", uv_log)
+    again = _run("--uninstall")
+    assert again.returncode == 0, again.stderr
+    assert again.stdout == "Removed Media Tagger, uv and its Python. Settings and tags are kept.\n"
+    assert not python.exists() and not installed.venv.exists()
 
 
 def test_the_terminal_gets_a_line_a_step_and_the_log_everything(
