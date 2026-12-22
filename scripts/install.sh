@@ -12,6 +12,7 @@
 #
 # It runs from a clone (scripts/install.sh) or on its own:
 #   curl -fsSL https://github.com/shashankLM/media-tagger/releases/latest/download/install.sh | sh
+#   wget -qO- https://github.com/shashankLM/media-tagger/releases/latest/download/install.sh | sh
 # and installs the newest release of MEDIA_TAGGER_REPO, a repository on GitHub: by default the
 # remote of the clone it runs from, else the GitHub repository. MEDIA_TAGGER_VERSION=0.2.0
 # installs that release instead, older or not. MEDIA_TAGGER_PYTHON names the Python to make the

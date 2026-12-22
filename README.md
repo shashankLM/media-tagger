@@ -34,8 +34,14 @@ updates itself from then on. It is the one to give people:
 curl -fsSL https://github.com/shashankLM/media-tagger/releases/latest/download/install.sh | sh
 ```
 
-`wget -qO- <the same URL> | sh` works too, and so does `scripts/install.sh` in a checkout.
-It says what it is about to do and asks first, then puts the release's files and a Python
+Ubuntu comes with wget rather than curl, and with wget it is:
+
+```bash
+wget -qO- https://github.com/shashankLM/media-tagger/releases/latest/download/install.sh | sh
+```
+
+`scripts/install.sh` in a checkout does the same. The install says what it is about to do
+and asks first, then puts the release's files and a Python
 environment for them in `~/.local/share/media-tagger`, the `media-tagger` command in
 `~/.local/bin`, and the app menu entry with its icon. The environment remembers which
 release it holds and where it came from, which is how Help > Update knows what to do.
