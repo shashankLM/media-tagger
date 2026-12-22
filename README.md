@@ -53,10 +53,11 @@ nothing to change it says so and offers to reinstall, in a new Python environmen
 `--reinstall` does in any case. Another release goes in place of the one there, in the same
 Python environment unless its packages are out of order.
 
-The terminal shows a line a step. The full output of every tool, pip's included, goes to a log
-in `/tmp` (or `$TMPDIR`), which the install names at the end when it changed something or
-failed: that log is the one to look at, or to send, when something goes wrong. A run that
-changes nothing leaves none.
+The terminal shows a line a step, in color where it can (`NO_COLOR=1` turns that off), and
+after a first install how to start, update and remove the app. The full output of every tool,
+pip's included, goes to a log in `/tmp` (or `$TMPDIR`), its steps timed, which the install
+names at the end when it changed something or failed: that log is the one to look at, or to
+send, when something goes wrong. A run that changes nothing leaves none.
 
 It needs curl or wget; git isn't used. [uv](https://docs.astral.sh/uv/) makes the Python
 environment, on a Python of uv's own that neither apt nor conda changing theirs can break:

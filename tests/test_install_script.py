@@ -66,22 +66,35 @@ def _run(
 
 
 def _on_terminal(
-    *args: str, answer: str, script: Path = SCRIPT, piped: bool = False, **env: str
+    *args: str,
+    answer: str,
+    script: Path = SCRIPT,
+    piped: bool = False,
+    redirect: str = "",
+    **env: str,
 ) -> subprocess.CompletedProcess[str]:
     """Run ``script`` on a terminal, typing ``answer`` to its question; ``piped`` hands it to sh
-    on standard input, as ``curl … | sh`` does."""
+    on standard input, as ``curl … | sh`` does, and ``redirect`` follows its command. Its output
+    is plain unless ``env`` sets ``NO_COLOR`` empty."""
     words = " ".join(shlex.quote(argument) for argument in args)
     quoted = shlex.quote(str(script))
     command = f"cat {quoted} | sh -s -- {words}" if piped else f"sh {quoted} {words}"
+    command += redirect
     return subprocess.run(
         ["script", "-qec", command, "/dev/null"],
         input=f"{answer}\n",
-        env={**os.environ, **env},
+        env={**os.environ, "NO_COLOR": "1", **env},
         capture_output=True,
         text=True,
         check=False,
         timeout=60,
     )
+
+
+def _shown(path: Path) -> str:
+    """``path`` as the script shows it on the terminal, with ~ for the home folder."""
+    home = Path(os.environ["HOME"])
+    return f"~/{path.relative_to(home)}" if path.is_relative_to(home) else str(path)
 
 
 def test_the_script_installs_where_the_updater_looks() -> None:
@@ -145,7 +158,8 @@ class _UserInstall(_Places):
             path.parent.mkdir(parents=True, exist_ok=True)
         update.install_source().mkdir()
         self.program.write_text(
-            f'#!/bin/sh\n[ "$1" = --uninstall-desktop ] && rm -f "{self.entry}" "{self.icon}"\n',
+            f'#!/bin/sh\n[ "$1" = --uninstall-desktop ] && rm -f "{self.entry}" "{self.icon}" &&\n'
+            "    echo 'Removed Media Tagger from the app menu'\n",
             encoding="utf-8",
         )
         self.program.chmod(0o755)
@@ -161,7 +175,7 @@ def test_uninstall_takes_away_the_install_and_keeps_tags(
     installed = _UserInstall(isolated_home)
     result = _run("--uninstall")
     assert result.returncode == 0, result.stderr
-    assert "Settings and tags are kept" in result.stdout
+    assert result.stdout == "Removed Media Tagger. Settings and tags are kept.\n"
     for path in (installed.venv, update.install_source(), installed.entry, installed.icon):
         assert not path.exists(), path
     assert not installed.link.is_symlink()
@@ -186,9 +200,8 @@ def test_uninstall_leaves_what_another_installation_owns(isolated_home: Path) ->
 def test_uninstall_with_nothing_installed_says_so() -> None:
     result = _run("--uninstall")
     assert result.returncode == 0, result.stderr
-    assert result.stdout == (
-        f"Media Tagger isn't installed in {update.install_source().parent}: nothing to remove.\n"
-    )
+    app_dir = _shown(update.install_source().parent)
+    assert result.stdout == f"Media Tagger isn't installed in {app_dir}: nothing to remove.\n"
 
 
 def _path_without(folder: Path, *missing: str) -> str:
@@ -281,8 +294,7 @@ def test_the_install_command_installs_the_newest_release_even_with_git_at_hand(
     assert "This installs the newest Media Tagger for" in result.stdout
     assert "astral.sh" not in result.stdout, "a venv ready already needs no uv"
     assert f"It comes from {github.web}, and updates itself from the releases" in result.stdout
-    url = f"{github.web}/archive/refs/tags/v0.1.0.zip"
-    assert f"Getting Media Tagger 0.1.0 from {url}" in result.stdout
+    assert "==> Downloading Media Tagger 0.1.0\n" in result.stdout
     assert "Media Tagger 0.1.0 is installed." in result.stdout
     assert update.read_record(venv) == _installed("0.1.0", first, github)
     assert os.access(update.install_source() / "scripts" / "install.sh", os.X_OK)
@@ -420,6 +432,7 @@ def test_local_installs_the_clone_as_it_is_and_leaves_the_clone_alone(clone: Pat
     assert result.returncode == 0, result.stderr
     assert f"This installs a local build of {clone} for" in result.stdout
     assert "changes not yet committed included" in result.stdout
+    assert f"==> Packing {clone}\n==> Installing the local build and Qt" in result.stdout
     assert "Media Tagger 0.3.0 (local build) is installed." in result.stdout
     assert update.read_record(venv) == _local_build(head)
     source = update.install_source()
@@ -437,6 +450,7 @@ def test_local_with_a_commit_installs_that_commit_alone(clone: Path) -> None:
     result = _run("--local=HEAD", script=clone / "scripts" / "install.sh")
     assert result.returncode == 0, result.stderr
     assert "It is built from HEAD, and the releases at" in result.stdout
+    assert f"==> Packing {clone} at HEAD\n" in result.stdout
     assert (update.install_source() / "pyproject.toml").read_text() == "# 0.3.0\n"
     assert update.read_record(venv) == _local_build(head)
 
@@ -593,7 +607,7 @@ def test_a_venv_on_a_python_the_installed_qt_doesnt_run_on_is_made_again(
     github.release("0.1.0", _app_files("0.1.0"))
     result = _run(MEDIA_TAGGER_REPO=github.repo, MEDIA_TAGGER_PYTHON=str(python))
     assert result.returncode == 0, result.stderr
-    assert f"Made a Python environment in {venv}" in result.stdout
+    assert f"==> Making a Python environment with {python}\n" in result.stdout
     assert not (venv / "left-behind").exists()
     assert update.read_record(venv) is not None
 
@@ -654,7 +668,7 @@ def test_the_uv_at_hand_makes_the_venv_on_a_python_of_its_own(
     assert result.returncode == 0, result.stderr
     venv = update.install_source().parent / "venv"
     assert _uv_ran(log) == [f"only-managed venv --seed --python >=3.11,<3.15 {venv}"]
-    assert f"Made a Python environment in {venv} with uv (Python 3." in result.stdout
+    assert "==> Making a Python environment with uv\n" in result.stdout
     assert "astral.sh" not in result.stdout + result.stderr
     assert update.read_record(venv) is not None
 
@@ -669,8 +683,9 @@ def test_without_uv_the_install_gets_it_from_astral(
     result = _run(PATH=str(tools), MEDIA_TAGGER_REPO=github.repo)
     assert result.returncode == 0, result.stderr
     bin_dir = isolated_home / ".local" / "bin"
-    assert f"  uv, from astral.sh, for the Python it runs on, in {bin_dir}\n" in result.stdout
-    assert "Getting uv from astral.sh, for the Python Media Tagger runs on" in result.stderr
+    shown = f"  uv, from astral.sh, for the Python it runs on, in {_shown(bin_dir)}\n"
+    assert shown in result.stdout
+    assert "==> Downloading uv from astral.sh\n" in result.stderr
     assert (release / "installer.log").read_text(encoding="utf-8") == "UV_NO_MODIFY_PATH=1\n"
     venv = update.install_source().parent / "venv"
     assert _uv_ran(log) == [f"only-managed venv --seed --python >=3.11,<3.15 {venv}"]
@@ -681,15 +696,15 @@ def test_without_uv_the_install_gets_it_from_astral(
 def test_a_reinstall_says_it_gets_uv_even_with_a_python_environment_there(
     github: FakeGitHub, tmp_path: Path, isolated_home: Path
 ) -> None:
-    venv = _venv_with_pip_stand_in()
+    _venv_with_pip_stand_in()
     tools = _tools(tmp_path / "bin", "curl")
     _astral(tools, tmp_path / "uv.log")
     github.release("0.1.0", _app_files("0.1.0"))
     result = _run("--reinstall", PATH=str(tools), MEDIA_TAGGER_REPO=github.repo)
     assert result.returncode == 0, result.stderr
-    bin_dir = isolated_home / ".local" / "bin"
+    bin_dir = _shown(isolated_home / ".local" / "bin")
     assert f"  uv, from astral.sh, for the Python it runs on, in {bin_dir}\n" in result.stdout
-    assert f"Made a Python environment in {venv} with uv" in result.stdout
+    assert "==> Making a Python environment with uv\n" in result.stdout
 
 
 @pytest.mark.parametrize("uv", ["out of reach", "failing"])
@@ -711,9 +726,11 @@ def test_python3_makes_the_venv_when_uv_cant(uv: str, github: FakeGitHub, tmp_pa
         "out of reach": "Couldn't get uv to make the Python environment with",
         "failing": "uv couldn't make the Python environment",
     }[uv]
-    assert f"{why}, so python3 makes it instead.\n" in result.stdout
+    fallback = (
+        f"{why}, so python3 makes it instead.\n==> Making a Python environment with python3\n"
+    )
+    assert fallback in result.stdout
     venv = update.install_source().parent / "venv"
-    assert f"Made a Python environment in {venv} (Python 3." in result.stdout
     assert _uv_ran(log) == ([] if uv == "out of reach" else ["uv failed"])
     assert not (venv / "left-by-uv").exists()
     assert update.read_record(venv) is not None
@@ -747,9 +764,7 @@ def test_a_python_named_makes_the_venv_even_with_uv_at_hand(
     assert result.returncode == 0, result.stderr
     assert _uv_ran(log) == []
     assert "astral.sh" not in result.stdout
-    assert f"Made a Python environment in {update.install_source().parent / 'venv'} (" in (
-        result.stdout
-    )
+    assert f"==> Making a Python environment with {python}\n" in result.stdout
 
 
 def test_the_terminal_gets_a_line_a_step_and_the_log_everything(
@@ -767,31 +782,43 @@ def test_the_terminal_gets_a_line_a_step_and_the_log_everything(
     assert shown == [
         f"This installs the newest Media Tagger for {pwd.getpwuid(os.getuid()).pw_name}, "
         "without sudo:",
-        f"  the app and a Python environment for it, in {app_dir}",
-        f"  uv, from astral.sh, for the Python it runs on, in {bin_dir}",
-        f"  the media-tagger command, in {bin_dir}",
+        f"  the app and a Python environment for it, in {_shown(app_dir)}",
+        f"  uv, from astral.sh, for the Python it runs on, in {_shown(bin_dir)}",
+        f"  the media-tagger command, in {_shown(bin_dir)}",
         "  an entry in the app menu, with its icon",
         f"It comes from {github.web}, and updates itself from the releases there.",
-        f"Getting Media Tagger 0.1.0 from {github.web}/archive/refs/tags/v0.1.0.zip",
-        f"Made a Python environment in {app_dir / 'venv'} with uv "
-        f"(Python {platform.python_version()})",
-        "Installing Media Tagger and the Qt it runs on, which takes a few minutes the first time",
+        "==> Downloading Media Tagger 0.1.0",
+        "==> Making a Python environment with uv",
+        "==> Installing Media Tagger 0.1.0 and Qt, which can take a few minutes",
         "",
         "Media Tagger 0.1.0 is installed.",
         "Start it from the app menu, or with: media-tagger",
-        f"({bin_dir} isn't on your PATH yet: log in again, or run {bin_dir / 'media-tagger'})",
+        f"({_shown(bin_dir)} isn't on your PATH yet: log in again, or run "
+        f"{_shown(bin_dir / 'media-tagger')})",
         "To update: Help > Update Media Tagger…, or media-tagger --update",
-        f"To remove: {update.install_source() / 'scripts' / 'install.sh'} --uninstall",
+        f"To remove: {_shown(update.install_source() / 'scripts' / 'install.sh')} --uninstall",
         f"Log of this install: {log}",
     ]
-    assert result.stderr == "Getting uv from astral.sh, for the Python Media Tagger runs on\n"
+    assert result.stderr == "==> Downloading uv from astral.sh\n"
     assert stat.S_IMODE(log.stat().st_mode) == 0o600, "the log is the user's alone"
     written = log.read_text()
     assert written.startswith("Media Tagger install, ")
-    for said in ("uv's installer, standing in", "uv, standing in", "pip, standing in"):
+    for said in (
+        "uv's installer, standing in",
+        "uv, standing in",
+        "pip, standing in",
+        f"{github.web}/archive/refs/tags/v0.1.0.zip",
+        f"Made {app_dir / 'venv'}, on Python {platform.python_version()}",
+        f"$ rm -rf {app_dir / 'venv'}\n",
+        f"$ ln -sfn {app_dir / 'venv' / 'bin' / 'media-tagger'} {bin_dir / 'media-tagger'}\n",
+    ):
         assert said in written, said
         assert said not in result.stdout + result.stderr, said
-    assert set(shown) <= set(written.splitlines()), "the log has what the terminal showed"
+    timed = re.compile(r"\d\d:\d\d:\d\d ")
+    assert timed.match(written.splitlines()[-1]), "the script's own lines say when"
+    noted = {timed.sub("", line, count=1) for line in written.splitlines()}
+    terminal = [*shown, *result.stderr.splitlines()]
+    assert set(terminal) <= noted, "the log has what the terminal showed"
     assert [path.name for path in temp_folder.iterdir()] == [log.name], "the work folder goes"
 
 
@@ -918,6 +945,22 @@ def test_a_release_of_another_repository_goes_in_place_of_the_one_installed(
     assert asked in log.read_text()
 
 
+def test_an_update_shows_its_steps_and_how_it_ended_alone(
+    installed: _Places, github: FakeGitHub, temp_folder: Path
+) -> None:
+    github.release("0.2.0", _app_files("0.2.0"))
+    result = _run(piped=True)
+    assert result.returncode == 0, result.stderr
+    [log] = _logs(temp_folder)
+    assert (result.stdout, result.stderr) == (
+        "==> Downloading Media Tagger 0.2.0\n==> Installing Media Tagger 0.2.0\n\n"
+        f"Media Tagger 0.2.0 is installed.\nLog of this install: {log}\n",
+        "",
+    )
+    asked = "Media Tagger 0.1.0 is installed. Install Media Tagger 0.2.0 in its place? [Y/n] y"
+    assert asked in log.read_text()
+
+
 @pytest.mark.skipif(shutil.which("script") is None, reason="script(1) gives it a terminal")
 def test_a_reinstall_is_offered_and_not_taken_by_default(
     installed: _Places, github: FakeGitHub
@@ -928,6 +971,46 @@ def test_a_reinstall_is_offered_and_not_taken_by_default(
     assert "nothing to change.\n" in result.stdout
     assert "Reinstall it anyway? [y/N]" in result.stdout
     assert _archives(github) == downloaded
+
+
+@pytest.mark.skipif(shutil.which("script") is None, reason="script(1) gives it a terminal")
+@pytest.mark.parametrize(
+    ("setting", "styled"),
+    [
+        ({"TERM": "xterm", "NO_COLOR": ""}, True),
+        ({"TERM": "xterm", "NO_COLOR": "1"}, False),
+        ({"TERM": "dumb", "NO_COLOR": ""}, False),
+    ],
+    ids=["terminal", "NO_COLOR", "dumb terminal"],
+)
+def test_a_terminal_shows_the_steps_how_it_ended_and_errors_in_color(
+    setting: dict[str, str], styled: bool, installed: _Places
+) -> None:
+    installed.link.unlink()
+    result = _on_terminal(answer="y", piped=True, **setting)
+    assert result.returncode == 0, result.stdout
+    failed = _on_terminal(answer="", piped=True, MEDIA_TAGGER_VERSION="latest", **setting)
+    assert failed.returncode == 1, failed.stdout
+    styles = ("\x1b[1;34m", "\x1b[1;32m", "\x1b[1;31m", "\x1b[0m") if styled else ("",) * 4
+    blue, green, red, plain = styles
+    assert f"{blue}==>{plain} Putting the media-tagger command back\n" in result.stdout
+    assert f"\n{green}Media Tagger 0.1.0 is installed.{plain}\n" in result.stdout
+    assert f"{red}install.sh:{plain} MEDIA_TAGGER_VERSION=latest isn't a version" in failed.stdout
+    assert ("\x1b[" in result.stdout + failed.stdout) == styled
+
+
+@pytest.mark.skipif(shutil.which("script") is None, reason="script(1) gives it a terminal")
+@pytest.mark.parametrize(
+    "redirect", [" | cat", " 2>/dev/null"], ids=["output piped", "errors elsewhere"]
+)
+def test_output_that_doesnt_all_reach_the_terminal_stays_plain(
+    redirect: str, installed: _Places
+) -> None:
+    installed.link.unlink()
+    result = _on_terminal(answer="y", piped=True, redirect=redirect, TERM="xterm", NO_COLOR="")
+    assert result.returncode == 0, result.stdout
+    assert "==> Putting the media-tagger command back\n" in result.stdout
+    assert "\x1b[" not in result.stdout
 
 
 @pytest.mark.parametrize("how", ["--reinstall", "yes on the terminal"])
@@ -969,32 +1052,33 @@ def _entry_of_another(places: _Places) -> None:
         (
             lambda places: places.link.unlink(),
             "the media-tagger command is missing from {bin}",
-            "Put the media-tagger command back in {bin}.",
+            "==> Putting the media-tagger command back",
         ),
         (
             _command_elsewhere,
             "the media-tagger command in {bin} leads to /elsewhere/media-tagger",
-            "Put the media-tagger command back in {bin}.",
+            "==> Putting the media-tagger command back",
         ),
         (
             lambda places: places.entry.unlink(),
             "its entry in the app menu is missing",
-            "Put Media Tagger back in the app menu.",
+            "==> Putting Media Tagger back in the app menu",
         ),
         (
             _entry_of_another,
             "the entry in the app menu starts another Media Tagger",
-            "Put Media Tagger back in the app menu.",
+            "==> Putting Media Tagger back in the app menu",
         ),
         (
             lambda places: places.icon.unlink(),
             "its icon in the app menu is missing",
-            "Put Media Tagger back in the app menu.",
+            "==> Putting Media Tagger back in the app menu",
         ),
         (
             lambda places: (places.link.unlink(), places.icon.unlink()),
             "the media-tagger command is missing from {bin}\n  its icon in the app menu is missing",
-            "Put the media-tagger command back in {bin}.\nPut Media Tagger back in the app menu.",
+            "==> Putting the media-tagger command back\n"
+            "==> Putting Media Tagger back in the app menu",
         ),
     ],
     ids=["no command", "command elsewhere", "no entry", "entry of another", "no icon", "both"],
@@ -1011,17 +1095,16 @@ def test_what_the_install_lacks_is_put_back_alone(
     downloaded = _archives(github)
     result = _run(piped=True)
     assert result.returncode == 0, result.stderr
-    assert result.stdout.startswith(
-        f"Media Tagger 0.1.0 is installed, but:\n  {lacking.format(bin=installed.bin)}\n"
-        f"{done.format(bin=installed.bin)}\n\nMedia Tagger 0.1.0 is installed.\n"
-    )
+    [log] = _logs(temp_folder)
+    assert result.stdout == (
+        f"Media Tagger 0.1.0 is installed, but:\n  {lacking.format(bin=_shown(installed.bin))}\n"
+        f"{done}\n\nMedia Tagger 0.1.0 is installed.\nLog of this install: {log}\n"
+    ), "how to start, update and remove it follow a first install alone"
     assert installed.link.readlink() == installed.program
     assert f"Exec={installed.program} %F\n" in installed.entry.read_text(encoding="utf-8")
     assert installed.icon.is_file()
     assert _archives(github) == downloaded
     assert _pip_installs(installed.venv) == ["# 0.1.0\n"]
-    [log] = _logs(temp_folder)
-    assert result.stdout.endswith(f"Log of this install: {log}\n")
     assert "Repair it? [Y/n] y (no terminal to ask on)\n" in log.read_text()
 
 
@@ -1051,9 +1134,10 @@ def test_a_part_of_the_release_missing_installs_it_again_in_its_python_environme
     result = _run(piped=True, PATH=str(tools))
     assert result.returncode == 0, result.stderr
     assert result.stdout.startswith(
-        f"Media Tagger 0.1.0 is installed, but:\n  {lacking.format(source=installed.source)}\n"
-        f"Getting Media Tagger 0.1.0 from {github.web}/archive/refs/tags/v0.1.0.zip\n"
-    )
+        "Media Tagger 0.1.0 is installed, but:\n"
+        f"  {lacking.format(source=_shown(installed.source))}\n"
+        "==> Downloading Media Tagger 0.1.0\n==> Installing Media Tagger 0.1.0\n\n"
+    ), "a Python environment with Qt in it takes no download of Qt"
     assert _uv_ran(uv_notes) == [], "its Python environment stays"
     assert _pip_installs(installed.venv) == ["# 0.1.0\n", "# 0.1.0\n"]
     assert os.access(installed.source / "scripts" / "install.sh", os.X_OK)
@@ -1108,7 +1192,9 @@ def test_packages_out_of_order_get_a_new_python_environment(
     result = _run(piped=True, PATH=str(tools))
     assert result.returncode == 0, result.stderr
     assert result.stdout.startswith(
-        f"Media Tagger 0.1.0 is installed, but:\n  {lacking}\nGetting Media Tagger 0.1.0 from "
+        f"Media Tagger 0.1.0 is installed, but:\n  {lacking}\n"
+        "==> Downloading Media Tagger 0.1.0\n==> Making a Python environment with uv\n"
+        "==> Installing Media Tagger 0.1.0 and Qt, which can take a few minutes\n\n"
     )
     assert _uv_ran(uv_notes) == [NEW_VENV.format(venv=installed.venv)]
     assert _pip_installs(installed.venv) == ["# 0.1.0\n"]
@@ -1117,7 +1203,7 @@ def test_packages_out_of_order_get_a_new_python_environment(
 
 
 def test_a_new_release_gets_a_new_python_environment_when_its_packages_are_out_of_order(
-    installed: _Places, github: FakeGitHub, tmp_path: Path
+    installed: _Places, github: FakeGitHub, tmp_path: Path, temp_folder: Path
 ) -> None:
     """As a release before the Qt pin can leave them: the new release's own check finds it."""
     tools, uv_notes = _uv_at_hand(tmp_path)
@@ -1127,9 +1213,14 @@ def test_a_new_release_gets_a_new_python_environment_when_its_packages_are_out_o
     result = _run(piped=True, PATH=str(tools))
     assert result.returncode == 0, result.stderr
     assert (
-        "Making the Python environment again, as its packages are out of order: "
-        f"pip check says {PIP_CHECK_FAILED}"
+        "==> Installing Media Tagger 0.2.0\n"
+        "The Python environment has packages out of order, so it is made again.\n"
+        "==> Making a Python environment with uv\n"
+        "==> Installing Media Tagger 0.2.0 and Qt, which can take a few minutes\n"
     ) in result.stdout
+    assert PIP_CHECK_FAILED not in result.stdout, "what is out of order is for the log"
+    [log] = _logs(temp_folder)
+    assert f"Its packages are out of order: pip check says {PIP_CHECK_FAILED}" in log.read_text()
     assert _uv_ran(uv_notes) == [NEW_VENV.format(venv=installed.venv)]
     assert _pip_installs(installed.venv) == ["# 0.2.0\n"]
     assert update.read_record(installed.venv) == _installed("0.2.0", second, github)
@@ -1188,8 +1279,8 @@ def test_a_release_from_before_its_checks_is_looked_over_as_far_as_the_script_ca
     assert result.returncode == 0, result.stderr
     assert result.stdout.startswith(
         "Media Tagger 0.1.0 is installed, but:\n"
-        f"  the media-tagger command is missing from {installed.bin}\n"
-        f"Put the media-tagger command back in {installed.bin}.\n\n"
+        f"  the media-tagger command is missing from {_shown(installed.bin)}\n"
+        "==> Putting the media-tagger command back\n\n"
     )
     assert result.stderr == ""
     [log] = _logs(temp_folder)

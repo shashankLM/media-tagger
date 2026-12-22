@@ -36,8 +36,10 @@
 # It asks before changing anything, on the terminal even when it comes through a pipe. With no
 # terminal, and with --yes, it takes each question's default: yes, but no to a reinstall.
 #
-# The terminal gets a line a step. The full output of every tool goes to a log in
-# ${TMPDIR:-/tmp}, which stays, and is named at the end, when the run changed something or failed.
+# The terminal gets a line a step, in color where the terminal shows it and NO_COLOR isn't set,
+# and after a first install how to start, update and remove the app. The full output of every
+# tool goes to a log in ${TMPDIR:-/tmp}, its steps timed, which stays, and is named at the end,
+# when the run changed something or failed.
 #
 # Usage: install.sh [--yes] [--reinstall] [--local[=REV]] [--uninstall]
 set -eu
@@ -58,11 +60,26 @@ link=$bin_dir/media-tagger
 program=$venv/bin/media-tagger
 entry=$data_home/applications/media-tagger.desktop
 icon=$data_home/icons/hicolor/scalable/apps/media-tagger.svg
-# Set as the install goes: its log (start_log), the folder it downloads into, and whether it has
-# begun to change the install, which keeps the log.
+# Set as the install goes: its log (start_log), the folder it downloads into, whether it has
+# begun to change the install, which keeps the log, and whether nothing was installed before.
 log=""
 work=""
 changed=0
+first_install=0
+
+# Styles for steps, the outcome and errors, on a terminal that shows them: not in a pipe or a
+# file, nor with NO_COLOR set (https://no-color.org) or TERM=dumb.
+if [ -t 1 ] && [ -t 2 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != dumb ]; then
+    step_style=$(printf '\033[1;34m')
+    outcome_style=$(printf '\033[1;32m')
+    error_style=$(printf '\033[1;31m')
+    no_style=$(printf '\033[0m')
+else
+    step_style=""
+    outcome_style=""
+    error_style=""
+    no_style=""
+fi
 
 # Prints a line for the user, and adds it to the log once there is one.
 say() {
@@ -70,18 +87,38 @@ say() {
     note "$*"
 }
 
-# Adds a line to the log, once there is one.
+# Says that a step of the install begins, marked out with ==>.
+step() {
+    printf '%s==>%s %s\n' "$step_style" "$no_style" "$*"
+    note "==> $*"
+}
+
+# Says how the run ended up.
+outcome() {
+    printf '%s%s%s\n' "$outcome_style" "$*" "$no_style"
+    note "$*"
+}
+
+# Adds a line to the log, once there is one, after the time of day.
 note() {
     if [ -n "$log" ]; then
-        printf '%s\n' "$*" >>"$log"
+        printf '%s %s\n' "$(date +%H:%M:%S)" "$*" >>"$log"
     fi
 }
 
 # Prints the value a function gives, which the log has no use for.
 put() { printf '%s\n' "$*"; }
 
+# Prints the path $1 as the terminal shows it, with ~ for the home folder.
+tilde() {
+    case $1 in
+    "$HOME"/*) put "~${1#"$HOME"}" ;;
+    *) put "$1" ;;
+    esac
+}
+
 die() {
-    printf 'install.sh: %s\n' "$*" >&2
+    printf '%sinstall.sh:%s %s\n' "$error_style" "$no_style" "$*" >&2
     note "install.sh: $*"
     exit 1
 }
@@ -231,7 +268,7 @@ web address. Set MEDIA_TAGGER_REPO to the repository's address on GitHub."
     wanted="the newest Media Tagger"
     origin="It comes from $web, and updates itself from the releases there."
     if [ "$local" = 1 ]; then
-        wanted="a local build of $clone"
+        wanted="a local build of $(tilde "$clone")"
         if [ -n "$rev" ]; then
             origin="It is built from $rev, and the releases at $web can replace it."
         else
@@ -261,12 +298,13 @@ and the releases at $web can replace it."
         ask "Media Tagger $installed is installed. Install $wanted in its place?" y ||
             nothing_changed
     else
+        first_install=1
         say "This installs $wanted for $(id -un), without sudo:"
-        say "  the app and a Python environment for it, in $app_dir"
+        say "  the app and a Python environment for it, in $(tilde "$app_dir")"
         if wants_uv; then
-            say "  uv, from astral.sh, for the Python it runs on, in $bin_dir"
+            say "  uv, from astral.sh, for the Python it runs on, in $(tilde "$bin_dir")"
         fi
-        say "  the media-tagger command, in $bin_dir"
+        say "  the media-tagger command, in $(tilde "$bin_dir")"
         say "  an entry in the app menu, with its icon"
         say "$origin"
         ask "Install Media Tagger?" y || nothing_changed
@@ -285,7 +323,7 @@ environment?" y || nothing_changed
     fi
     examine
     if [ -z "$repairs" ]; then
-        say "Media Tagger $version is installed already, and all in order: nothing to change."
+        outcome "Media Tagger $version is installed already, and all in order: nothing to change."
         see_to_libraries
         ask "Reinstall it anyway?" n || exit 0
         fresh=1
@@ -301,12 +339,12 @@ environment?" y || nothing_changed
     fi
     changed=1
     if [ "$relink" = 1 ]; then
+        step "Putting the media-tagger command back"
         link_command
-        say "Put the media-tagger command back in $bin_dir."
     fi
     if [ "$remenu" = 1 ]; then
+        step "Putting Media Tagger back in the app menu"
         add_to_menu
-        say "Put Media Tagger back in the app menu."
     fi
     see_to_libraries
     report
@@ -339,16 +377,18 @@ examine() {
     fi
     if [ ! -f "$source_dir/scripts/install.sh" ]; then
         whole=1
-        found "its copy of the release, which --uninstall runs, is missing from $source_dir"
+        found "its copy of the release, which --uninstall runs, is missing from \
+$(tilde "$source_dir")"
     fi
     if [ -L "$link" ]; then
         if ! ours_linked; then
             relink=1
-            found "the media-tagger command in $bin_dir leads to $(readlink -- "$link")"
+            found "the media-tagger command in $(tilde "$bin_dir") leads to \
+$(tilde "$(readlink -- "$link")")"
         fi
     elif [ ! -e "$link" ]; then
         relink=1
-        found "the media-tagger command is missing from $bin_dir"
+        found "the media-tagger command is missing from $(tilde "$bin_dir")"
     fi
     if [ ! -f "$entry" ]; then
         remenu=1
@@ -419,7 +459,8 @@ put_in_place() {
     make_venv
     install_files "$@"
     if [ "$kept" = 1 ] && problem=$(package_problem "$(recorded version)"); then
-        say "Making the Python environment again, as its packages are out of order: $problem"
+        note "Its packages are out of order: $problem"
+        say "The Python environment has packages out of order, so it is made again."
         fresh=1
         make_venv
         install_files "$@"
@@ -523,7 +564,7 @@ newest_version() {
 # Downloads GitHub's archive of release $version into $work.
 fetch_release() {
     archive=$web/archive/refs/tags/v$version.zip
-    say "Getting Media Tagger $version from $archive"
+    step "Downloading Media Tagger $version"
     work=$(mktemp -d)
     download "$archive" "$work/source.zip" || die "couldn't download $archive: $(last_said)"
 }
@@ -532,6 +573,7 @@ fetch_release() {
 # names, or else the working tree with the changes not yet committed and the new files git
 # doesn't ignore. Sets $commit to the commit they come from.
 pack_local() {
+    step "Packing $(tilde "$clone")${rev:+ at $rev}"
     work=$(mktemp -d)
     commit=$(git -C "$clone" rev-parse --verify --quiet "${rev:-HEAD}^{commit}") ||
         die "$clone has no commit ${rev:-yet}"
@@ -546,7 +588,6 @@ pack_local() {
         tree=$(GIT_INDEX_FILE=$work/index git -C "$clone" write-tree)
     fi
     archive="the local build of $clone"
-    say "Packing $clone${rev:+ at $rev}"
     logged git -C "$clone" archive --format=zip --prefix=media-tagger-local/ \
         -o "$work/source.zip" "$tree" || die "git couldn't pack $clone: $(last_said)"
 }
@@ -563,7 +604,16 @@ install_files() {
             die "$archive should hold one folder, Media Tagger's files"
         top=$folder
     done
-    say "Installing Media Tagger and the Qt it runs on, which takes a few minutes the first time"
+    if [ "$local" = 1 ]; then
+        what="the local build"
+    else
+        what="Media Tagger $version"
+    fi
+    if has_qt; then
+        step "Installing $what"
+    else
+        step "Installing $what and Qt, which can take a few minutes"
+    fi
     note "\$ install-archive $work/source.zip $repo $*"
     PYTHONPATH="$top/src" PYTHONDONTWRITEBYTECODE=1 MEDIA_TAGGER_INSTALL_LOG="$log" \
         "$venv/bin/python" -P -m media_tagger.update install-archive "$work/source.zip" "$repo" "$@"
@@ -589,6 +639,11 @@ venv_ready() {
     supported "$venv/bin/python" && "$venv/bin/python" -m pip --version >/dev/null 2>&1
 }
 
+# Succeeds when the venv has Qt already, which pip then needn't download.
+has_qt() {
+    "$venv/bin/python" -I -c 'import importlib.metadata as m; m.version("PySide6")' 2>/dev/null
+}
+
 # Whether the install is going to download uv: it makes the venv, with no uv at hand.
 wants_uv() {
     [ -z "${MEDIA_TAGGER_PYTHON:-}" ] && { [ "$fresh" = 1 ] || ! venv_ready; } &&
@@ -604,7 +659,7 @@ make_venv() {
         kept=1
         return
     fi
-    rm -rf "$venv"
+    logged rm -rf "$venv" || die "couldn't remove $venv: $(last_said)"
     if [ -n "${MEDIA_TAGGER_PYTHON:-}" ]; then
         venv_with_python "$MEDIA_TAGGER_PYTHON" || die "$problem"
     elif uv=$(find_uv || fetch_uv); then
@@ -631,16 +686,17 @@ fetch_uv() {
     if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
         return 1
     fi
-    say "Getting uv from astral.sh, for the Python Media Tagger runs on" >&2
+    step "Downloading uv from astral.sh" >&2
     download https://astral.sh/uv/install.sh "$work/uv-install.sh" &&
         logged env UV_INSTALL_DIR="$bin_dir" UV_NO_MODIFY_PATH=1 sh "$work/uv-install.sh" &&
         [ -x "$bin_dir/uv" ] && put "$bin_dir/uv"
 }
 
 venv_with_uv() {
+    step "Making a Python environment with uv"
     if logged env UV_PYTHON_PREFERENCE=only-managed "$1" venv --seed --python ">=3.11,<3.15" \
         "$venv"; then
-        say "Made a Python environment in $venv with uv ($("$venv/bin/python" -V 2>&1))"
+        note "Made $venv, on $("$venv/bin/python" -V 2>&1)"
         return 0
     fi
     rm -rf "$venv"
@@ -653,10 +709,12 @@ venv_with_python() {
         problem="there is no $1"
     elif ! supported "$1"; then
         problem="$1 isn't Python 3.11 to 3.14"
-    elif logged "$1" -m venv "$venv"; then
-        say "Made a Python environment in $venv ($("$venv/bin/python" -V 2>&1))"
-        return 0
     else
+        step "Making a Python environment with $(tilde "$1")"
+        if logged "$1" -m venv "$venv"; then
+            note "Made $venv, on $("$venv/bin/python" -V 2>&1)"
+            return 0
+        fi
         problem="$1 can't make a venv (Ubuntu keeps that in python3-venv, which needs sudo)"
     fi
     rm -rf "$venv"
@@ -674,22 +732,26 @@ MEDIA_TAGGER_PYTHON at such a Python, then run this again."
 link_command() {
     mkdir -p "$bin_dir"
     if [ -e "$link" ] && [ ! -L "$link" ]; then
-        say "Left $link alone, since this script didn't make it."
+        say "Left $(tilde "$link") alone, since this script didn't make it."
         return
     fi
-    ln -sfn "$program" "$link"
+    logged ln -sfn "$program" "$link" || die "couldn't link $link to $program: $(last_said)"
 }
 
+# Says the install is in place, and after a first install how to start, update and remove it.
 report() {
     say ""
-    say "Media Tagger $(installed_version) is installed."
+    outcome "Media Tagger $(installed_version) is installed."
+    if [ "$first_install" = 0 ]; then
+        return
+    fi
     say "Start it from the app menu, or with: media-tagger"
     case ":$PATH:" in
     *":$bin_dir:"*) ;;
-    *) say "($bin_dir isn't on your PATH yet: log in again, or run $link)" ;;
+    *) say "($(tilde "$bin_dir") isn't on your PATH yet: log in again, or run $(tilde "$link"))" ;;
     esac
     say "To update: Help > Update Media Tagger…, or media-tagger --update"
-    say "To remove: $source_dir/scripts/install.sh --uninstall"
+    say "To remove: $(tilde "$source_dir")/scripts/install.sh --uninstall"
 }
 
 ours_linked() {
@@ -702,23 +764,23 @@ ours_in_menu() {
 
 uninstall_app() {
     if ! ours_linked && ! ours_in_menu && [ ! -e "$venv" ] && [ ! -e "$source_dir" ]; then
-        say "Media Tagger isn't installed in $app_dir: nothing to remove."
+        say "Media Tagger isn't installed in $(tilde "$app_dir"): nothing to remove."
         return
     fi
-    ask "Remove Media Tagger from $app_dir? Settings and tags stay." y || nothing_changed
+    ask "Remove Media Tagger from $(tilde "$app_dir")? Settings and tags stay." y || nothing_changed
     if ours_linked; then
         rm -f -- "$link"
     fi
     if ours_in_menu; then
         if [ -x "$program" ]; then
-            "$program" --uninstall-desktop
+            "$program" --uninstall-desktop >/dev/null
         else
             rm -f -- "$entry" "$icon"
         fi
     fi
     rm -rf -- "$venv" "$source_dir"
     rmdir -- "$app_dir" 2>/dev/null || true
-    say "Removed Media Tagger. Settings and tags are kept."
+    outcome "Removed Media Tagger. Settings and tags are kept."
 }
 
 # On one line, so the shell has read the whole script before running it: an update may
