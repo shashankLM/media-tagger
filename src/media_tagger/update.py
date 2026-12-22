@@ -41,6 +41,7 @@ import zipfile
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
+from importlib import metadata
 from pathlib import Path
 
 from media_tagger import APP_ID, APP_NAME, __version__
@@ -60,6 +61,7 @@ PACKAGE_DIR = Path(__file__).resolve().parent
 _GIT_TIMEOUT_S = 60
 _FETCH_TIMEOUT_S = 300
 _HTTP_TIMEOUT_S = 60
+_PIP_CHECK_TIMEOUT_S = 120
 _SHA = re.compile(r"[0-9a-f]{40}")
 #: A release's version; its tag is "v" and the version.
 _VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
@@ -74,7 +76,10 @@ _DEB_ARCH = {"x86_64": "amd64", "aarch64": "arm64"}
 #: 22.04 and 24.04 desktops don't ship libva, and the app wouldn't start there. 6.11 reaches
 #: libva through Qt's stubs, so it runs without it. 6.11 takes Python up to 3.14, which is
 #: why scripts/install.sh makes the venv with a Python below 3.15.
-_QT_REQUIREMENT = "PySide6<6.12"
+_QT_BELOW = "6.12"
+_QT_REQUIREMENT = f"PySide6<{_QT_BELOW}"
+#: The numbers a version starts with, such as 6.12.0 of 6.12.0rc1.
+_NUMBERS = re.compile(r"[0-9]+(?:\.[0-9]+)*")
 _X11_PLUGIN = "plugins/platforms/libqxcb.so"
 #: Qt's X11 plugin links libxcb-cursor, which Ubuntu desktops leave out. The user install puts
 #: the library of the system's own package, which apt-get downloads without root, in Qt's lib
@@ -343,37 +348,105 @@ def install_archive(
     return found
 
 
-def add_xcb_cursor() -> str:
-    """Put libxcb-cursor in the lib folder of the Qt pip installed in this venv, from the
-    system's own package, where Qt's X11 plugin can't find the library or a copy is there to
-    renew; take the copy away once the system has the package. Returns what to tell the user,
-    "" for nothing."""
-    qt = _qt_folder()
-    plugin = qt / _X11_PLUGIN
-    if not plugin.is_file():
-        return ""
-    copy = qt / "lib" / _XCB_CURSOR
+def package_problem(version: str) -> str:
+    """What keeps the packages in this venv from being release ``version``'s, in a few words
+    for the user; "" when nothing does. pip check also finds what an earlier Qt left behind,
+    which wants the Qt it came with."""
+    try:
+        installed = metadata.version(APP_ID)
+    except metadata.PackageNotFoundError:
+        return f"{APP_NAME}'s own package is missing"
+    if installed != version:
+        return f"the package installed is {APP_NAME} {installed}"
+    try:
+        qt = metadata.version("PySide6")
+    except metadata.PackageNotFoundError:
+        return "Qt (PySide6) is missing"
+    if _numbers(qt) >= _numbers(_QT_BELOW):
+        return f"its Qt is {qt}, and the user install keeps below {_QT_BELOW}"
+    env = {name: value for name, value in os.environ.items() if name != "PYTHONPATH"}
+    try:
+        result = subprocess.run(
+            [sys.executable, "-m", "pip", "check", "--disable-pip-version-check"],
+            env=env,
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=_PIP_CHECK_TIMEOUT_S,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return f"pip check couldn't run: {error}"
+    if result.returncode != 0:
+        said = (result.stdout.strip() or result.stderr.strip()).splitlines()
+        return f"pip check says {said[0]}" if said else f"pip check exited {result.returncode}"
+    return ""
+
+
+class _CursorStep(Enum):
+    """What libxcb-cursor wants in the Qt pip installed in this venv."""
+
+    NOTHING = "nothing"
+    #: Qt's X11 plugin can't find it, and apt can get it.
+    ADD = "add"
+    #: A copy is there, and the system still lacks the package.
+    RENEW = "renew"
+    #: A copy is there, and the system has the package now.
+    REMOVE = "remove"
+
+
+def xcb_cursor_change() -> str:
+    """What ``add_xcb_cursor(renew=False)`` would change, in a line for the user; "" for
+    nothing."""
+    step = _xcb_cursor_step()
     package = system_libs.debian_package(_XCB_CURSOR)
-    if system_libs.installed(package):
+    if step is _CursorStep.ADD:
+        return f"its Qt lacks {package}, which X11 sessions need; apt has it, no sudo needed"
+    if step is _CursorStep.REMOVE:
+        return f"its copy of {package} is to go: the system has the package now"
+    return ""
+
+
+def add_xcb_cursor(*, renew: bool = True) -> str:
+    """Put libxcb-cursor in the lib folder of the Qt pip installed in this venv, from the
+    system's own package, where Qt's X11 plugin can't find the library, or with ``renew``
+    where a copy is there to renew; take the copy away once the system has the package.
+    Returns what to tell the user, "" for nothing."""
+    step = _xcb_cursor_step()
+    package = system_libs.debian_package(_XCB_CURSOR)
+    copy = _qt_folder() / "lib" / _XCB_CURSOR
+    if step is _CursorStep.REMOVE:
         try:
-            copy.unlink(missing_ok=True)
+            copy.unlink()
         except OSError as error:
             return f"Couldn't remove {APP_NAME}'s copy of {package}: {error}"
-        return ""
-    renewing = copy.exists()
-    if not renewing and _XCB_CURSOR not in system_libs.unresolved(plugin):
-        return ""
-    if not system_libs.can_fetch():
+        return f"Removed {APP_NAME}'s copy of {package}: the system has the package now."
+    if step is _CursorStep.NOTHING or (step is _CursorStep.RENEW and not renew):
         return ""
     try:
         system_libs.fetch(_XCB_CURSOR, copy.parent)
     except system_libs.FetchError as error:
-        if renewing:
+        if step is _CursorStep.RENEW:
             return f"Couldn't update {APP_NAME}'s copy of {package}, so it stays as it was: {error}"
         return f"Couldn't get {package} for {APP_NAME}'s Qt without sudo: {error}"
-    if renewing:
+    if step is _CursorStep.RENEW:
         return ""
     return f"Added {package} to {APP_NAME}'s Qt, from apt without sudo: X11 sessions need it."
+
+
+def _xcb_cursor_step() -> _CursorStep:
+    qt = _qt_folder()
+    plugin = qt / _X11_PLUGIN
+    if not plugin.is_file():
+        return _CursorStep.NOTHING
+    copy = qt / "lib" / _XCB_CURSOR
+    if system_libs.installed(system_libs.debian_package(_XCB_CURSOR)):
+        return _CursorStep.REMOVE if copy.exists() or copy.is_symlink() else _CursorStep.NOTHING
+    if copy.exists():
+        return _CursorStep.RENEW
+    if _XCB_CURSOR in system_libs.unresolved(plugin) and system_libs.can_fetch():
+        return _CursorStep.ADD
+    return _CursorStep.NOTHING
 
 
 def missing_libraries() -> str:
@@ -406,11 +479,14 @@ def _qt_folder() -> Path:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """The step scripts/install.sh hands over:
-    ``install-archive ARCHIVE REPO [--version VERSION] [--local COMMIT]``.
+    """The steps scripts/install.sh hands over:
+    ``install-archive ARCHIVE REPO [--version VERSION] [--local COMMIT]`` installs a release,
+    and ``check-packages VERSION`` and ``libraries [--check]`` look over an install of the
+    release asked for, which the script then changes only where they say.
 
-    Every release must take this command as it is: the newest install script hands the
-    archive of any release, even an older one, to that release's own updater. With
+    Every release must take install-archive as it is: the newest install script hands the
+    archive of any release, even an older one, to that release's own updater. The script takes
+    the other two missing, as in releases from before them, for nothing to report. With
     ``MEDIA_TAGGER_INSTALL_LOG`` set, as the script sets it, pip's full output and what
     install-archive says go to the end of that file, and the terminal gets only what the user
     must see: the libraries added or missing, and what went wrong.
@@ -435,6 +511,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="ARCHIVE is a local build of a clone at COMMIT, not a release; updates still "
         "come from REPO's releases",
     )
+    check_command = commands.add_parser(
+        "check-packages",
+        help="say what keeps the packages of this venv from being release VERSION's, and exit "
+        "1 if anything does",
+    )
+    check_command.add_argument("version")
+    libraries_command = commands.add_parser(
+        "libraries",
+        help="add or remove libxcb-cursor in this venv's Qt as an install does, without "
+        "renewing a copy, and name the system libraries still missing",
+    )
+    libraries_command.add_argument(
+        "--check", action="store_true", help="say what that would change, and change nothing"
+    )
     clone_command = commands.add_parser(
         "install", help="install CLONE's HEAD: the step install scripts from before releases take"
     )
@@ -447,6 +537,20 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"{APP_ID}: {error}", file=sys.stderr)
             return 1
         print(f"Installed {APP_NAME} {version}")
+        return 0
+    if args.command == "check-packages":
+        if problem := package_problem(args.version):
+            print(problem)
+            return 1
+        return 0
+    if args.command == "libraries":
+        if args.check:
+            lines = [xcb_cursor_change()]
+        else:
+            lines = [add_xcb_cursor(renew=False), missing_libraries()]
+        for line in lines:
+            if line:
+                print(line)
         return 0
     return _install_archive_step(args)
 
@@ -597,6 +701,11 @@ def _tag(version: str) -> str:
 
 def _order(version: str) -> tuple[int, ...]:
     return tuple(int(part) for part in version.split("."))
+
+
+def _numbers(version: str) -> tuple[int, ...]:
+    found = _NUMBERS.match(version)
+    return _order(found.group()) if found else ()
 
 
 def _version_of(files: Path, archive: Path) -> str:

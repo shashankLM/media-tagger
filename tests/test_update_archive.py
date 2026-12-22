@@ -19,6 +19,7 @@ import urllib.request
 import zipfile
 from collections.abc import Iterator
 from dataclasses import replace
+from importlib import metadata
 from pathlib import Path
 
 import pytest
@@ -877,7 +878,9 @@ def test_the_copy_is_renewed_until_the_system_has_the_package(
     assert _ran(apt) == ["download libxcb-cursor0"]
     (debian / "installed").touch()
     (debian / "on-system").touch()
-    assert update.add_xcb_cursor() == ""
+    assert update.add_xcb_cursor() == (
+        "Removed Media Tagger's copy of libxcb-cursor0: the system has the package now."
+    )
     assert not copy.exists()
     assert _ran(apt) == ["download libxcb-cursor0"], "the system's own needs no download"
     assert update.missing_libraries() == ""
@@ -954,6 +957,170 @@ def test_nothing_is_fetched_where_qt_doesnt_need_it_or_apt_cant_get_it(
     assert update.add_xcb_cursor() == ""
     assert _ran(apt) == []
     assert not (_qt(venv) / "lib" / "libxcb-cursor.so.0").exists()
+
+
+XCB_CURSOR_WANTED = (
+    "its Qt lacks libxcb-cursor0, which X11 sessions need; apt has it, no sudo needed"
+)
+
+
+def test_libraries_says_what_it_would_add_then_adds_it_and_renews_nothing(
+    venv: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """install.sh asks before it changes anything; renewing a copy is for installs."""
+    _qt_from_pip(venv)
+    apt = _debian(tmp_path / "debian", monkeypatch)
+    copy = _qt(venv) / "lib" / "libxcb-cursor.so.0"
+    assert update.main(["libraries", "--check"]) == 0
+    assert capsys.readouterr().out == f"{XCB_CURSOR_WANTED}\n"
+    assert not copy.exists()
+    assert _ran(apt) == []
+    assert update.main(["libraries"]) == 0
+    assert capsys.readouterr().out == f"{XCB_CURSOR_ADDED}\n"
+    assert copy.read_text() == "the library"
+    copy.write_text("a copy in place")
+    assert update.main(["libraries", "--check"]) == 0
+    assert update.main(["libraries"]) == 0
+    assert capsys.readouterr().out == ""
+    assert copy.read_text() == "a copy in place"
+    assert _ran(apt) == ["download libxcb-cursor0"]
+
+
+def test_libraries_says_a_copy_is_to_go_once_the_system_has_the_package(
+    venv: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _qt_from_pip(venv)
+    debian = tmp_path / "debian"
+    _debian(debian, monkeypatch)
+    for marker in ("installed", "on-system"):
+        (debian / marker).touch()
+    copy = _qt(venv) / "lib" / "libxcb-cursor.so.0"
+    copy.write_text("a copy in place")
+    assert update.main(["libraries", "--check"]) == 0
+    assert capsys.readouterr().out == (
+        "its copy of libxcb-cursor0 is to go: the system has the package now\n"
+    )
+    assert copy.exists()
+    assert update.main(["libraries"]) == 0
+    assert capsys.readouterr().out == (
+        "Removed Media Tagger's copy of libxcb-cursor0: the system has the package now.\n"
+    )
+    assert not copy.exists()
+
+
+def test_libraries_names_what_is_still_missing(
+    venv: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _qt_from_pip(venv)
+    debian = tmp_path / "debian"
+    _debian(debian, monkeypatch)
+    (debian / "unreachable").touch()
+    assert update.main(["libraries"]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        f"Couldn't get libxcb-cursor0 for Media Tagger's Qt without sudo: apt-get failed: "
+        f"{UNREACHABLE}",
+        "Media Tagger needs system libraries that aren't installed:",
+        "  in X11 sessions: libxcb-cursor.so.0",
+        "To install them: sudo apt install libxcb-cursor0",
+    ]
+
+
+RELEASED = {"media-tagger": "0.1.0", "PySide6": "6.11.3"}
+PIP_CHECK_FAILED = (
+    "pyside6-addons 6.12.1 has requirement PySide6-Essentials==6.12.1, but you have "
+    "pyside6-essentials 6.11.3."
+)
+
+
+def _packages(monkeypatch: pytest.MonkeyPatch, installed: dict[str, str]) -> None:
+    """The distributions importlib.metadata finds, by name, with their versions."""
+
+    def version(name: str) -> str:
+        if name not in installed:
+            raise metadata.PackageNotFoundError(name)
+        return installed[name]
+
+    monkeypatch.setattr(update.metadata, "version", version)
+
+
+def _pip_check(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, script: str) -> Path:
+    """This Python stood in for by ``script``, for pip check; returns where it notes its
+    arguments and its PYTHONPATH."""
+    log = tmp_path / "pip-check.log"
+    python = _fake_python(
+        tmp_path / "python", f'printf "%s\\n" "$*" "${{PYTHONPATH-unset}}" > {log}\n{script}'
+    )
+    monkeypatch.setattr(sys, "executable", str(python))
+    monkeypatch.setenv("PYTHONPATH", "/somewhere/src")
+    return log
+
+
+@pytest.mark.parametrize(
+    ("installed", "problem"),
+    [
+        ({"PySide6": "6.11.3"}, "Media Tagger's own package is missing"),
+        ({**RELEASED, "media-tagger": "0.0.9"}, "the package installed is Media Tagger 0.0.9"),
+        ({"media-tagger": "0.1.0"}, "Qt (PySide6) is missing"),
+        (
+            {**RELEASED, "PySide6": "6.12.0"},
+            "its Qt is 6.12.0, and the user install keeps below 6.12",
+        ),
+        (
+            {**RELEASED, "PySide6": "6.12.0rc1"},
+            "its Qt is 6.12.0rc1, and the user install keeps below 6.12",
+        ),
+    ],
+    ids=["no app", "another version", "no Qt", "Qt 6.12", "Qt 6.12 to come"],
+)
+def test_check_packages_says_what_keeps_them_from_the_releases(
+    installed: dict[str, str],
+    problem: str,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _packages(monkeypatch, installed)
+    asked = _pip_check(tmp_path, monkeypatch, "exit 0")
+    assert update.main(["check-packages", "0.1.0"]) == 1
+    assert capsys.readouterr().out == f"{problem}\n"
+    assert not asked.exists(), "what is plain without pip check runs none"
+
+
+def test_check_packages_takes_pip_checks_word_on_what_needs_what(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _packages(monkeypatch, {**RELEASED, "PySide6": "6.9.2"})
+    asked = _pip_check(tmp_path, monkeypatch, "echo 'No broken requirements found.'")
+    assert update.main(["check-packages", "0.1.0"]) == 0
+    assert capsys.readouterr().out == ""
+    assert asked.read_text().splitlines() == ["-m pip check --disable-pip-version-check", "unset"]
+    _pip_check(tmp_path, monkeypatch, f"echo '{PIP_CHECK_FAILED}'\nexit 1")
+    assert update.main(["check-packages", "0.1.0"]) == 1
+    assert capsys.readouterr().out == f"pip check says {PIP_CHECK_FAILED}\n"
+    _pip_check(tmp_path, monkeypatch, "exit 1")
+    assert update.package_problem("0.1.0") == "pip check exited 1"
+
+
+@pytest.mark.parametrize("pip", ["missing", "hanging"])
+def test_check_packages_says_when_pip_check_cant_run(
+    pip: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _packages(monkeypatch, RELEASED)
+    if pip == "missing":
+        monkeypatch.setattr(sys, "executable", str(tmp_path / "no-python"))
+    else:
+        _pip_check(tmp_path, monkeypatch, "exec sleep 5")
+        monkeypatch.setattr(update, "_PIP_CHECK_TIMEOUT_S", 0.2)
+    assert update.package_problem("0.1.0").startswith("pip check couldn't run: ")
 
 
 def test_a_local_build_is_recorded_so_and_the_newest_release_replaces_it(
