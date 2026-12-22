@@ -32,6 +32,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import urllib.error
 import urllib.parse
@@ -43,7 +44,7 @@ from enum import Enum
 from pathlib import Path
 
 from media_tagger import APP_ID, APP_NAME, __version__
-from media_tagger.core import paths
+from media_tagger.core import paths, system_libs
 from media_tagger.core.atomic import write_text_atomic
 
 REMOTE = "origin"
@@ -72,6 +73,14 @@ _DEB_ARCH = {"x86_64": "amd64", "aarch64": "arm64"}
 #: libva through Qt's stubs, so it runs without it. 6.11 takes Python up to 3.14, which is
 #: why scripts/install.sh makes the venv with a Python below 3.15.
 _QT_REQUIREMENT = "PySide6<6.12"
+#: What needs the system libraries that each group of Qt files from pip links, the files given
+#: under the venv's PySide6/Qt. A library missing for several is named for the first only.
+_QT_NEEDS = (
+    ("to start", ("lib/libQt6Widgets.so.6",)),
+    ("in X11 sessions", ("plugins/platforms/libqxcb.so",)),
+    ("in Wayland sessions", ("plugins/platforms/libqwayland*.so",)),
+    ("for videos", ("lib/libQt6Multimedia.so.6", "plugins/multimedia/libffmpegmediaplugin.so")),
+)
 
 
 class UpdateError(Exception):
@@ -323,6 +332,30 @@ def install_archive(
     return found
 
 
+def missing_libraries() -> str:
+    """Which system libraries the Qt pip installed in this venv can't find, by what needs
+    them, and how to install them; "" when none are missing, or with no ldd or Qt to check."""
+    qt = Path(sysconfig.get_path("platlib", vars={"platbase": sys.prefix})) / "PySide6" / "Qt"
+    missing: dict[str, None] = {}
+    lines = []
+    for needs, patterns in _QT_NEEDS:
+        found = dict.fromkeys(
+            library
+            for pattern in patterns
+            for path in sorted(qt.glob(pattern))
+            for library in system_libs.unresolved(path)
+            if library not in missing
+        )
+        if found:
+            lines.append(f"  {needs}: {', '.join(found)}")
+            missing.update(found)
+    if not missing:
+        return ""
+    command = system_libs.install_command(missing)
+    how = f"To install them: {command}" if command else "Install them with your package manager."
+    return "\n".join([f"{APP_NAME} needs system libraries that aren't installed:", *lines, how])
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """The step scripts/install.sh hands over:
     ``install-archive ARCHIVE REPO [--version VERSION] [--local COMMIT]``.
@@ -372,6 +405,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"Installed {APP_NAME} {version} from {args.repo}")
     else:
         print(f"Installed a local build of {APP_NAME} {version}")
+    if missing := missing_libraries():
+        print(missing)
     return 0
 
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import stat
 import subprocess
 import sys
@@ -590,6 +591,89 @@ def test_the_install_archive_command_reports_what_it_installed(
     assert "Couldn't unpack missing.zip" in capsys.readouterr().err
 
 
+QT_FILES = (
+    "lib/libQt6Widgets.so.6",
+    "lib/libQt6Multimedia.so.6",
+    "plugins/multimedia/libffmpegmediaplugin.so",
+    "plugins/platforms/libqxcb.so",
+    "plugins/platforms/libqwayland.so",
+)
+
+
+def _qt_from_pip(venv: Path) -> None:
+    """The files of PySide6's wheels whose system libraries the install looks for."""
+    python = f"python{sys.version_info.major}.{sys.version_info.minor}"
+    qt = venv / "lib" / python / "site-packages" / "PySide6" / "Qt"
+    for name in QT_FILES:
+        (qt / name).parent.mkdir(parents=True, exist_ok=True)
+        (qt / name).touch()
+
+
+def _ldd(folder: Path, missing: dict[str, list[str]]) -> Path:
+    """An ldd in ``folder`` that finds the C library for every file, and can't find what
+    ``missing`` gives for the file's name. Returns the log of the files it is asked about."""
+    log = folder / "ldd.log"
+    cases = "".join(
+        f'*/{name}) printf "\\t%s => not found\\n" {" ".join(libraries)} ;;\n'
+        for name, libraries in missing.items()
+    )
+    ldd = folder / "ldd"
+    ldd.write_text(
+        "#!/bin/sh\n"
+        f'echo "$1" >> {shlex.quote(str(log))}\n'
+        'printf "\\tlibc.so.6 => /lib/x86_64-linux-gnu/libc.so.6 (0x00007f1c2a000000)\\n"\n'
+        f'case "$1" in\n{cases}esac\n'
+    )
+    ldd.chmod(0o755)
+    return log
+
+
+def test_the_install_names_the_system_libraries_its_qt_cant_find(
+    github: FakeGitHub,
+    tmp_path: Path,
+    venv: Path,
+    pip: list[dict[str, str]],
+    capsys: pytest.CaptureFixture[str],
+    apt: bool,
+) -> None:
+    _qt_from_pip(venv)
+    _ldd(
+        Path(os.environ["PATH"]),
+        {
+            "libqxcb.so": ["libxcb-cursor.so.0"],
+            "libqwayland.so": ["libEGL.so.1"],
+            "libQt6Multimedia.so.6": ["libEGL.so.1", "libva-drm.so.2", "libva.so.2"],
+            "libffmpegmediaplugin.so": ["libva.so.2", "libva-x11.so.2"],
+        },
+    )
+    archive = github.save_archive(github.release("0.1.0", FIRST), tmp_path / "first.zip")
+    assert update.main(["install-archive", str(archive), github.repo]) == 0
+    packages = "libxcb-cursor0 libegl1 libva-drm2 libva2 libva-x11-2"
+    assert capsys.readouterr().out.splitlines() == [
+        f"Installed Media Tagger 0.1.0 from {github.repo}",
+        "Media Tagger needs system libraries that aren't installed:",
+        "  in X11 sessions: libxcb-cursor.so.0",
+        "  in Wayland sessions: libEGL.so.1",
+        "  for videos: libva-drm.so.2, libva.so.2, libva-x11.so.2",
+        f"To install them: sudo apt install {packages}"
+        if apt
+        else "Install them with your package manager.",
+    ]
+
+
+def test_with_every_library_found_there_is_nothing_to_add(
+    venv: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PATH", str(tmp_path))
+    asked = _ldd(tmp_path, {})
+    assert update.missing_libraries() == ""
+    assert not asked.exists()
+    _qt_from_pip(venv)
+    assert update.missing_libraries() == ""
+    files = {Path(line).name for line in asked.read_text().splitlines()}
+    assert files == {Path(name).name for name in QT_FILES}
+
+
 def test_a_local_build_is_recorded_so_and_the_newest_release_replaces_it(
     github: FakeGitHub,
     tmp_path: Path,
@@ -684,3 +768,24 @@ def test_the_update_option_updates_the_install_without_git(
     assert update.detect() == replace(installed, installed=second, version="0.2.0")
     assert app.main(["--update"]) == 0
     assert capsys.readouterr().out == "Checking for updates…\nMedia Tagger is up to date.\n"
+
+
+@pytest.mark.usefixtures("in_site_packages")
+def test_the_update_option_names_the_system_libraries_qt_cant_find(
+    github: FakeGitHub,
+    installed: Installation,
+    venv: Path,
+    capsys: pytest.CaptureFixture[str],
+    apt: bool,
+) -> None:
+    _qt_from_pip(venv)
+    _ldd(Path(os.environ["PATH"]), {"libqxcb.so": ["libxcb-cursor.so.0"]})
+    github.release("0.2.0", SECOND)
+    assert app.main(["--update"]) == 0
+    assert capsys.readouterr().out.splitlines()[-3:] == [
+        "Media Tagger needs system libraries that aren't installed:",
+        "  in X11 sessions: libxcb-cursor.so.0",
+        "To install them: sudo apt install libxcb-cursor0"
+        if apt
+        else "Install them with your package manager.",
+    ]

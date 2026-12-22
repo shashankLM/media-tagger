@@ -9,9 +9,13 @@ from __future__ import annotations
 
 import re
 import shutil
+import subprocess
 from collections.abc import Iterable
+from pathlib import Path
 
 _CANT_OPEN = re.compile(r"([^\s/:]+\.so[.\d]*): cannot open shared object file")
+_NOT_FOUND = re.compile(r"^\s+(\S+\.so[.\d]*) => not found$", re.MULTILINE)
+_LDD_TIMEOUT_S = 30
 
 _PACKAGES = {"libz.so.1": "zlib1g", "libbz2.so.1": "libbz2-1.0"}
 _GLIB = re.compile(r"libg(lib|object|io|module|thread)-2\.0\.so\.0")
@@ -22,6 +26,23 @@ def missing_library(message: str) -> str | None:
     """The library a loader error such as an ImportError's couldn't find, if that was the error."""
     match = _CANT_OPEN.match(message)
     return match[1] if match else None
+
+
+def unresolved(path: Path) -> list[str]:
+    """The libraries ``path`` needs that the loader can't find here, as ldd lists them; none
+    where ldd can't tell."""
+    try:
+        result = subprocess.run(
+            ["ldd", str(path)],
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=_LDD_TIMEOUT_S,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    return _NOT_FOUND.findall(result.stdout)
 
 
 def debian_package(soname: str) -> str:

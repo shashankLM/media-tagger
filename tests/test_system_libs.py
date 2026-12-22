@@ -2,9 +2,24 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
-from media_tagger.core.system_libs import debian_package, install_command, missing_library
+from media_tagger.core.system_libs import (
+    debian_package,
+    install_command,
+    missing_library,
+    unresolved,
+)
+
+LDD_OUTPUT = (
+    "\tlinux-vdso.so.1 (0x00007ffc8a5f2000)\n"
+    "\tlibxcb-cursor.so.0 => not found\n"
+    "\tlibc.so.6 => /lib/x86_64-linux-gnu/libc.so.6 (0x00007f1c2a000000)\n"
+    "\tlibva.so.2 => not found\n"
+    "\t/lib64/ld-linux-x86-64.so.2 (0x00007f1c2a5f4000)\n"
+)
 
 
 @pytest.mark.parametrize(
@@ -25,6 +40,20 @@ from media_tagger.core.system_libs import debian_package, install_command, missi
 )
 def test_the_library_the_loader_couldnt_find_is_named(message: str, library: str | None) -> None:
     assert missing_library(message) == library
+
+
+def test_ldd_says_which_libraries_a_file_needs_and_cant_find(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "ldd-output").write_text(LDD_OUTPUT)
+    ldd = tmp_path / "ldd"
+    ldd.write_text(f'#!/bin/sh\n[ "$1" = /qt/libqxcb.so ] && cat {tmp_path / "ldd-output"}\n')
+    ldd.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
+    assert unresolved(Path("/qt/libqxcb.so")) == ["libxcb-cursor.so.0", "libva.so.2"]
+    ldd.unlink()
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert unresolved(Path("/qt/libqxcb.so")) == []
 
 
 @pytest.mark.parametrize(
