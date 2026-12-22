@@ -240,6 +240,7 @@ def test_the_install_command_installs_the_newest_release_even_with_git_at_hand(
     result = _run(piped=True, PATH=path, MEDIA_TAGGER_REPO=github.repo)
     assert result.returncode == 0, result.stderr
     assert "This installs the newest Media Tagger for" in result.stdout
+    assert "astral.sh" not in result.stdout, "a venv ready already needs no uv"
     assert f"It comes from {github.web}, and updates itself from the releases" in result.stdout
     url = f"{github.web}/archive/refs/tags/v0.1.0.zip"
     assert f"Getting Media Tagger 0.1.0 from {url}" in result.stdout
@@ -520,9 +521,11 @@ def test_it_wants_the_repository_on_the_web(tmp_path: Path) -> None:
 def test_the_venv_is_made_with_a_python_the_installed_qt_runs_on(
     version: tuple[int, int], taken: bool, github: FakeGitHub, tmp_path: Path
 ) -> None:
-    python = _python_saying(version, tmp_path / "bin" / "python3")
+    python = _python_saying(version, tmp_path / "named" / "python3")
     github.release("0.1.0", _app_files("0.1.0"))
-    result = _run(MEDIA_TAGGER_REPO=github.repo, MEDIA_TAGGER_PYTHON=str(python))
+    tools = _tools(tmp_path / "bin")
+    result = _run(PATH=str(tools), MEDIA_TAGGER_REPO=github.repo, MEDIA_TAGGER_PYTHON=str(python))
+    assert "astral.sh" not in result.stdout, "a Python named needs no uv"
     venv = update.install_source().parent / "venv"
     if taken:
         assert result.returncode == 0, result.stderr
@@ -549,23 +552,140 @@ def test_a_venv_on_a_python_the_installed_qt_doesnt_run_on_is_made_again(
     assert update.read_record(venv) is not None
 
 
-def test_uv_is_asked_for_a_python_the_installed_qt_runs_on(
+def _tools(folder: Path, *missing: str, python: tuple[int, int] = (3, 14)) -> Path:
+    """This system's commands for PATH, without uv or those ``missing``, and python3 a
+    stand-in for ``python`` that makes venvs with the pip stand-in."""
+    _path_without(folder, "uv", "python3", *missing)
+    _python_saying(python, folder / "python3")
+    return folder
+
+
+def _astral(tools: Path, uv_log: Path, *, reachable: bool = True) -> Path:
+    """A curl in ``tools`` that hands out a uv installer for astral.sh, whose uv is a stand-in
+    noting its runs in ``uv_log``; other addresses go to the real curl. Returns the folder of
+    the release, where the installer notes how it ran."""
+    real = shutil.which("curl")
+    if real is None:
+        pytest.skip("curl isn't installed")
+    release = tools.parent / "uv-release"
+    _uv_stand_in(release / "uv", uv_log)
+    installer = release / "install.sh"
+    installer.write_text(
+        "#!/bin/sh\n"
+        'mkdir -p "$UV_INSTALL_DIR"\n'
+        f'cp {release / "uv"} "$UV_INSTALL_DIR/uv"\n'
+        f'echo "UV_NO_MODIFY_PATH=$UV_NO_MODIFY_PATH" > {release / "installer.log"}\n',
+        encoding="utf-8",
+    )
+    serve = (
+        f'while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done\ncp {installer} "$out"\n'
+        if reachable
+        else "exit 6\n"
+    )
+    (tools / "curl").write_text(
+        f'#!/bin/sh\ncase "$*" in *https://astral.sh/*) ;; *) exec {real} "$@" ;; esac\n{serve}',
+        encoding="utf-8",
+    )
+    (tools / "curl").chmod(0o755)
+    return release
+
+
+def _uv_ran(log: Path) -> list[str]:
+    return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+
+
+@pytest.mark.parametrize("where", ["PATH", ".local/bin", ".cargo/bin"])
+def test_the_uv_at_hand_makes_the_venv_on_a_python_of_its_own(
+    where: str, github: FakeGitHub, tmp_path: Path, isolated_home: Path
+) -> None:
+    """uv's own Python, which neither apt nor conda changing theirs can break."""
+    log = tmp_path / "uv.log"
+    tools = _tools(tmp_path / "bin")
+    _uv_stand_in((tools if where == "PATH" else isolated_home / where) / "uv", log)
+    github.release("0.1.0", _app_files("0.1.0"))
+    result = _run(PATH=str(tools), MEDIA_TAGGER_REPO=github.repo)
+    assert result.returncode == 0, result.stderr
+    venv = update.install_source().parent / "venv"
+    assert _uv_ran(log) == [f"only-managed venv --seed --python >=3.11,<3.15 {venv}"]
+    assert f"Made a Python environment in {venv} with uv (Python 3." in result.stdout
+    assert "astral.sh" not in result.stdout + result.stderr
+    assert update.read_record(venv) is not None
+
+
+def test_without_uv_the_install_gets_it_from_astral(
     github: FakeGitHub, tmp_path: Path, isolated_home: Path
 ) -> None:
     log = tmp_path / "uv.log"
-    _uv_stand_in(isolated_home / ".local" / "bin" / "uv", log)
-    tools = tmp_path / "bin"
-    _python_saying((3, 10), tools / "python3")
+    tools = _tools(tmp_path / "bin", "curl")
+    release = _astral(tools, log)
     github.release("0.1.0", _app_files("0.1.0"))
-    result = _run(PATH=f"{tools}:{os.environ['PATH']}", MEDIA_TAGGER_REPO=github.repo)
+    result = _run(PATH=str(tools), MEDIA_TAGGER_REPO=github.repo)
     assert result.returncode == 0, result.stderr
+    bin_dir = isolated_home / ".local" / "bin"
+    assert f"  uv, from astral.sh, for the Python it runs on, in {bin_dir}\n" in result.stdout
+    assert "Getting uv from astral.sh, for the Python Media Tagger runs on" in result.stderr
+    assert (release / "installer.log").read_text(encoding="utf-8") == "UV_NO_MODIFY_PATH=1\n"
     venv = update.install_source().parent / "venv"
-    assert log.read_text(encoding="utf-8").split() == [
-        "venv",
-        "--quiet",
-        "--seed",
-        "--python",
-        ">=3.11,<3.15",
-        str(venv),
-    ]
+    assert _uv_ran(log) == [f"only-managed venv --seed --python >=3.11,<3.15 {venv}"]
+    assert (bin_dir / "uv").is_file()
     assert update.read_record(venv) is not None
+
+
+@pytest.mark.parametrize("uv", ["out of reach", "failing"])
+def test_python3_makes_the_venv_when_uv_cant(uv: str, github: FakeGitHub, tmp_path: Path) -> None:
+    log = tmp_path / "uv.log"
+    tools = _tools(tmp_path / "bin", "curl")
+    _astral(tools, log, reachable=False)
+    if uv == "failing":
+        (tools / "uv").write_text(
+            '#!/bin/sh\nfor venv in "$@"; do :; done\n'
+            f'mkdir -p "$venv" && touch "$venv/left-by-uv" && echo uv failed >> {log}\nexit 2\n',
+            encoding="utf-8",
+        )
+        (tools / "uv").chmod(0o755)
+    github.release("0.1.0", _app_files("0.1.0"))
+    result = _run(PATH=str(tools), MEDIA_TAGGER_REPO=github.repo)
+    assert result.returncode == 0, result.stderr
+    why = {
+        "out of reach": "Couldn't get uv to make the Python environment with",
+        "failing": "uv couldn't make the Python environment",
+    }[uv]
+    assert f"{why}, so python3 makes it instead.\n" in result.stdout
+    venv = update.install_source().parent / "venv"
+    assert f"Made a Python environment in {venv} (Python 3." in result.stdout
+    assert _uv_ran(log) == ([] if uv == "out of reach" else ["uv failed"])
+    assert not (venv / "left-by-uv").exists()
+    assert update.read_record(venv) is not None
+
+
+def test_with_neither_uv_nor_a_python3_to_use_it_says_what_it_needs(
+    github: FakeGitHub, tmp_path: Path
+) -> None:
+    tools = _tools(tmp_path / "bin", "curl", python=(3, 10))
+    _astral(tools, tmp_path / "uv.log", reachable=False)
+    github.release("0.1.0", _app_files("0.1.0"))
+    result = _run(PATH=str(tools), MEDIA_TAGGER_REPO=github.repo)
+    assert result.returncode == 1
+    assert (
+        "Media Tagger needs uv (https://docs.astral.sh/uv/, no sudo needed) or Python 3.11 to "
+        "3.14 that can make a venv, and python3 isn't Python 3.11 to 3.14. Install uv, or point "
+        "MEDIA_TAGGER_PYTHON at such a Python, then run this again."
+    ) in result.stderr
+    assert not (update.install_source().parent / "venv").exists()
+
+
+def test_a_python_named_makes_the_venv_even_with_uv_at_hand(
+    github: FakeGitHub, tmp_path: Path
+) -> None:
+    log = tmp_path / "uv.log"
+    tools = _tools(tmp_path / "bin")
+    _uv_stand_in(tools / "uv", log)
+    python = _python_saying((3, 11), tmp_path / "elsewhere" / "python3.11")
+    github.release("0.1.0", _app_files("0.1.0"))
+    result = _run(PATH=str(tools), MEDIA_TAGGER_REPO=github.repo, MEDIA_TAGGER_PYTHON=str(python))
+    assert result.returncode == 0, result.stderr
+    assert _uv_ran(log) == []
+    assert "astral.sh" not in result.stdout
+    assert f"Made a Python environment in {update.install_source().parent / 'venv'} (" in (
+        result.stdout
+    )

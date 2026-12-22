@@ -82,6 +82,9 @@ modules that must never import Qt; a new Qt-free module goes on that list.
   env -i HOME=<dir>/home PATH=/usr/bin:/bin PIP_CACHE_DIR=$HOME/.cache/pip \
       sh scripts/install.sh --local
   ```
+- `tests/venv_stand_in.py` makes the venv whose pip only takes notes. The install script's
+  tests stand python3 in (`_python_saying`: the version it claims, venvs with that pip), and
+  uv and astral.sh's installer, through a curl that passes other addresses on.
 - `tests/fake_github.py` stands in for GitHub on localhost (API under `/api/v3`, releases,
   tag archives that redirect like codeload), for the install and its updates.
 - `tests/test_release_script.py` runs `scripts/release.sh` on a clone whose GitHub origin
@@ -113,6 +116,11 @@ modules that must never import Qt; a new Qt-free module goes on that list.
   ship, so the app wouldn't start there; 6.11 reaches libva through Qt's stubs. pyproject
   keeps `PySide6>=6.10` for conda and the .deb. 6.11 takes Python up to 3.14, so install.sh
   makes the venv with 3.11 to 3.14: move both bounds together.
+- install.sh makes the venv with uv, on a Python of uv's own (`UV_PYTHON_PREFERENCE=
+  only-managed`) that apt or conda changing theirs can't break: the uv on PATH, in
+  `~/.local/bin` or `~/.cargo/bin`, or one it downloads from astral.sh, which the summary
+  before its question lists. python3 makes it only when uv can't be had (Ubuntu 22.04 and
+  24.04 desktops have no python3-venv); `MEDIA_TAGGER_PYTHON` names one instead.
 - Updates ask GitHub's API, which allows 60 unauthenticated requests an hour: a check asks
   for `releases/latest`, a typed version for `releases/tags/vX`, one request each. Requests
   send only `media-tagger/<version>` as the User-Agent.

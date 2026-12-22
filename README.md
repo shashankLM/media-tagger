@@ -46,13 +46,15 @@ environment for them in `~/.local/share/media-tagger`, the `media-tagger` comman
 `~/.local/bin`, and the app menu entry with its icon. The environment remembers which
 release it holds and where it came from, which is how Help > Update knows what to do.
 
-It needs curl or wget, and Python 3.11 to 3.14 that can make a venv; git isn't used. Updates
-ask GitHub's API for the newest release, which takes 60 requests an hour from each IP
-address; a check costs one. Where `python3` can't make a venv (Ubuntu keeps that in
-`python3-venv`, which needs sudo), it offers to download [uv](https://docs.astral.sh/uv/)
-into `~/.local/bin`, which brings a Python of its own, also without sudo. `--yes` answers
-every question, and `… | MEDIA_TAGGER_VERSION=0.1.0 sh` installs that release in place of
-the newest; `MEDIA_TAGGER_PYTHON` names the Python to use and `MEDIA_TAGGER_REPO` the GitHub
+It needs curl or wget; git isn't used. [uv](https://docs.astral.sh/uv/) makes the Python
+environment, on a Python of uv's own that neither apt nor conda changing theirs can break:
+the uv you have (on your PATH, in `~/.local/bin` or `~/.cargo/bin`), or one it gets from
+astral.sh into `~/.local/bin`, without sudo. Only when uv can't be had does `python3` make
+it, which takes Python 3.11 to 3.14 that can make a venv (Ubuntu keeps that in
+`python3-venv`, which needs sudo). Updates ask GitHub's API for the newest release, which
+takes 60 requests an hour from each IP address; a check costs one. `--yes` answers every
+question, and `… | MEDIA_TAGGER_VERSION=0.1.0 sh` installs that release in place of the
+newest; `MEDIA_TAGGER_PYTHON` names the Python to use and `MEDIA_TAGGER_REPO` the GitHub
 repository to install from.
 
 **Update:** Help > Update Media Tagger… says whether a newer release is out, installs it
@@ -63,7 +65,8 @@ changes none of them. `media-tagger --update` updates from a terminal, and so do
 the install command again.
 
 **Remove:** `sh ~/.local/share/media-tagger/source/scripts/install.sh --uninstall`, or the
-install command with `sh -s -- --uninstall` in place of `sh`. Settings and tags stay.
+install command with `sh -s -- --uninstall` in place of `sh`. Settings and tags stay, and so
+do uv and its Pythons when the install got them.
 
 ### Run the checkout
 

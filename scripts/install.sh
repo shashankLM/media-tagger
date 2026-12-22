@@ -15,8 +15,11 @@
 #   wget -qO- https://github.com/shashankLM/media-tagger/releases/latest/download/install.sh | sh
 # and installs the newest release of MEDIA_TAGGER_REPO, a repository on GitHub: by default the
 # remote of the clone it runs from, else the GitHub repository. MEDIA_TAGGER_VERSION=0.2.0
-# installs that release instead, older or not. MEDIA_TAGGER_PYTHON names the Python to make the
-# venv with. It downloads with curl or wget.
+# installs that release instead, older or not. It downloads with curl or wget.
+#
+# uv makes the venv, on a Python of its own: the uv on PATH, in ~/.local/bin or ~/.cargo/bin, or
+# one it downloads from astral.sh into ~/.local/bin. python3 makes it only when uv can't be had,
+# and MEDIA_TAGGER_PYTHON names a Python to make it with instead.
 #
 # --local installs the clone it runs from instead, as a local build: its working tree with the
 # changes not yet committed, or with --local=REV a commit of it. The newest release can replace
@@ -150,6 +153,9 @@ and the releases at $web can replace it."
     else
         say "This installs $wanted for $(id -un), without sudo:"
         say "  the app and a Python environment for it, in $app_dir"
+        if wants_uv; then
+            say "  uv, from astral.sh, for the Python it runs on, in $bin_dir"
+        fi
         say "  the media-tagger command, in $bin_dir"
         say "  an entry in the app menu, with its icon"
         say "$origin"
@@ -303,33 +309,35 @@ supported() {
     "$1" -c 'import sys; sys.exit(not (3, 11) <= sys.version_info < (3, 15))' 2>/dev/null
 }
 
-make_venv() {
-    if supported "$venv/bin/python" && "$venv/bin/python" -m pip --version >/dev/null 2>&1; then
-        return
-    fi
-    rm -rf "$venv"
-    python=${MEDIA_TAGGER_PYTHON:-python3}
-    if ! command -v "$python" >/dev/null 2>&1; then
-        problem="there is no $python"
-    elif ! supported "$python"; then
-        problem="$python isn't Python 3.11 to 3.14"
-    elif "$python" -m venv "$venv" >/dev/null 2>&1; then
-        say "Made a Python environment in $venv ($("$venv/bin/python" -V 2>&1))"
-        return
-    else
-        problem="$python can't make a venv (Ubuntu keeps that in python3-venv, which needs sudo)"
-    fi
-    rm -rf "$venv"
-    [ -z "${MEDIA_TAGGER_PYTHON:-}" ] || die "$problem"
-    say "Media Tagger needs Python 3.11 to 3.14 that can make a venv, and $problem."
-    uv=$(find_uv || offer_uv) || die "Install uv (https://docs.astral.sh/uv/, no sudo needed) or \
-point MEDIA_TAGGER_PYTHON at Python 3.11 to 3.14, then run this again."
-    "$uv" venv --quiet --seed --python ">=3.11,<3.15" "$venv"
-    say "Made a Python environment in $venv with uv"
+# Succeeds when the venv is there already, on a Python the install's Qt runs on, with pip.
+venv_ready() {
+    supported "$venv/bin/python" && "$venv/bin/python" -m pip --version >/dev/null 2>&1
 }
 
+# Whether the install is going to download uv: it makes the venv, with no uv at hand.
+wants_uv() {
+    [ -z "${MEDIA_TAGGER_PYTHON:-}" ] && ! venv_ready && ! find_uv >/dev/null
+}
+
+# uv makes the venv, on a Python of uv's own, which neither apt nor conda changing theirs can
+# break; python3 makes it only when uv can't be had. MEDIA_TAGGER_PYTHON names one to use.
+make_venv() {
+    if venv_ready; then
+        return
+    fi
+    rm -rf "$venv"
+    if [ -n "${MEDIA_TAGGER_PYTHON:-}" ]; then
+        venv_with_python "$MEDIA_TAGGER_PYTHON" || die "$problem"
+    elif uv=$(find_uv || fetch_uv); then
+        venv_with_uv "$uv" || venv_with_python3_instead "uv couldn't make the Python environment"
+    else
+        venv_with_python3_instead "Couldn't get uv to make the Python environment with"
+    fi
+}
+
+# Prints the path of the uv installed, if there is one: on PATH, or where its installers put it.
 find_uv() {
-    for uv in "$(command -v uv 2>/dev/null || true)" "$bin_dir/uv"; do
+    for uv in "$(command -v uv 2>/dev/null || true)" "$bin_dir/uv" "$HOME/.cargo/bin/uv"; do
         if [ -n "$uv" ] && [ -x "$uv" ]; then
             say "$uv"
             return 0
@@ -338,19 +346,48 @@ find_uv() {
     return 1
 }
 
-# Asks before downloading uv, and prints its path: everything else goes to stderr.
-offer_uv() {
-    say "uv can provide one without sudo: it goes in $bin_dir and keeps Pythons in your home." >&2
-    ask "Download uv from astral.sh?" n || return 1
-    if command -v curl >/dev/null 2>&1; then
-        curl -LsSf https://astral.sh/uv/install.sh
-    elif command -v wget >/dev/null 2>&1; then
-        wget -qO- https://astral.sh/uv/install.sh
-    else
-        say "Neither curl nor wget is installed to download uv with." >&2
+# Downloads uv into $bin_dir and prints its path: everything else goes to stderr.
+fetch_uv() {
+    if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
         return 1
-    fi | env UV_INSTALL_DIR="$bin_dir" UV_NO_MODIFY_PATH=1 sh >&2 || return 1
-    [ -x "$bin_dir/uv" ] && say "$bin_dir/uv"
+    fi
+    say "Getting uv from astral.sh, for the Python Media Tagger runs on" >&2
+    download https://astral.sh/uv/install.sh "$work/uv-install.sh" >&2 &&
+        env UV_INSTALL_DIR="$bin_dir" UV_NO_MODIFY_PATH=1 sh "$work/uv-install.sh" >&2 &&
+        [ -x "$bin_dir/uv" ] && say "$bin_dir/uv"
+}
+
+venv_with_uv() {
+    if UV_PYTHON_PREFERENCE=only-managed "$1" venv --seed --python ">=3.11,<3.15" "$venv"; then
+        say "Made a Python environment in $venv with uv ($("$venv/bin/python" -V 2>&1))"
+        return 0
+    fi
+    rm -rf "$venv"
+    return 1
+}
+
+# Makes the venv with the Python $1, or says why it can't in $problem.
+venv_with_python() {
+    if ! command -v "$1" >/dev/null 2>&1; then
+        problem="there is no $1"
+    elif ! supported "$1"; then
+        problem="$1 isn't Python 3.11 to 3.14"
+    elif "$1" -m venv "$venv" >/dev/null 2>&1; then
+        say "Made a Python environment in $venv ($("$venv/bin/python" -V 2>&1))"
+        return 0
+    else
+        problem="$1 can't make a venv (Ubuntu keeps that in python3-venv, which needs sudo)"
+    fi
+    rm -rf "$venv"
+    return 1
+}
+
+# Says $1, why uv didn't make the venv, then makes it with python3 or gives up.
+venv_with_python3_instead() {
+    say "$1, so python3 makes it instead."
+    venv_with_python python3 || die "Media Tagger needs uv (https://docs.astral.sh/uv/, no sudo \
+needed) or Python 3.11 to 3.14 that can make a venv, and $problem. Install uv, or point \
+MEDIA_TAGGER_PYTHON at such a Python, then run this again."
 }
 
 link_command() {
