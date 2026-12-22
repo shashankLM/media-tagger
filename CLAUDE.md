@@ -83,8 +83,8 @@ modules that must never import Qt; a new Qt-free module goes on that list.
 - The install script's tests run it without a terminal, so its questions take their
   defaults; `_on_terminal` gives it one, in plain output unless the test empties `NO_COLOR`.
   A real install downloads Qt: try one by hand in a throwaway home, as a local build of this
-  checkout (`make install` does the same in your own home). Downloading a release needs one
-  on GitHub.
+  checkout (`make install` does the same in your own home). The cache it names keeps that to
+  once: without one, pip keeps none. Downloading a release needs one on GitHub.
 
   ```bash
   env -i HOME=<dir>/home PATH=/usr/bin:/bin PIP_CACHE_DIR=$HOME/.cache/pip \
@@ -92,10 +92,12 @@ modules that must never import Qt; a new Qt-free module goes on that list.
   ```
 - `tests/venv_stand_in.py` makes the venv whose pip only takes notes: it installs the package
   and dist-infos for it and PySide6 6.11.3, no Qt, and a program that runs the real CLI, and
-  answers `pip check` (failing while `pip-check-fails` is in the venv) and `pip list`. So the
-  install's own checks run for real in it. The install script's tests stand python3 in
-  (`_python_saying`: the version it claims, venvs with that pip), and uv and astral.sh's
-  installer, through a curl that passes other addresses on.
+  answers `pip check` (failing while `pip-check-fails` is in the venv) and `pip list`; each
+  install's options and `PIP_NO_CACHE_DIR` go to `pip-runs.json`. So the install's own checks
+  run for real in it. The install script's tests stand python3 in (`_python_saying`: the
+  version it claims, venvs with that pip), and uv (noting its runs after the `UV_` settings it
+  got, and answering `python dir` and `python uninstall`) and astral.sh's installer, through a
+  curl that passes other addresses on.
 - `tests/fake_github.py` stands in for GitHub on localhost (API under `/api/v3`, releases,
   tag archives that redirect like codeload), for the install and its updates.
 - `tests/test_release_script.py` runs `scripts/release.sh` on a clone whose GitHub origin
@@ -161,7 +163,16 @@ modules that must never import Qt; a new Qt-free module goes on that list.
   only-managed`) that apt or conda changing theirs can't break: the uv on PATH, in
   `~/.local/bin` or `~/.cargo/bin`, or one it downloads from astral.sh, which the summary
   before its question lists. python3 makes it only when uv can't be had (Ubuntu 22.04 and
-  24.04 desktops have no python3-venv); `MEDIA_TAGGER_PYTHON` names one instead.
+  24.04 desktops have no python3-venv); `MEDIA_TAGGER_PYTHON` names one instead. A uv it
+  downloads leaves `downloaded-uv` beside the venv: --uninstall then asks, default yes, to
+  remove that uv, uvx, its installer's receipt and the Python the venv runs on (pyvenv.cfg's
+  `home`, when it is in `uv python dir`), and never anything else of uv's. A uv kept is the
+  user's from then on.
+- The install keeps no cache of what it downloads (Qt alone is a few hundred MB): install.sh
+  exports `PIP_NO_CACHE_DIR` and `UV_NO_CACHE`, which reach every release's pip, and
+  `update._pip_install` passes `--no-cache-dir`, for in-app updates. A cache named in
+  `PIP_CACHE_DIR` or `UV_CACHE_DIR` is used. uv copies pip into the venv (`UV_LINK_MODE=copy`)
+  rather than link it to a cache that may go.
 - Updates ask GitHub's API, which allows 60 unauthenticated requests an hour: a check asks
   for `releases/latest`, a typed version for `releases/tags/vX`, one request each. Requests
   send only `media-tagger/<version>` as the User-Agent.

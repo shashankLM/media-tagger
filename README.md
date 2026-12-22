@@ -64,12 +64,13 @@ environment, on a Python of uv's own that neither apt nor conda changing theirs 
 the uv you have (on your PATH, in `~/.local/bin` or `~/.cargo/bin`), or one it gets from
 astral.sh into `~/.local/bin`, without sudo. Only when uv can't be had does `python3` make
 it, which takes Python 3.11 to 3.14 that can make a venv (Ubuntu keeps that in
-`python3-venv`, which needs sudo). Updates ask GitHub's API for the newest release, which
-takes 60 requests an hour from each IP address; a check costs one. `--yes` takes each
-question's default without asking, which is yes but for a reinstall, and
-`… | MEDIA_TAGGER_VERSION=0.1.0 sh` installs that release in place of the
-newest; `MEDIA_TAGGER_PYTHON` names the Python to use and `MEDIA_TAGGER_REPO` the GitHub
-repository to install from.
+`python3-venv`, which needs sudo). Neither pip nor uv keeps a cache of what it downloads, Qt's
+few hundred MB among it, unless `PIP_CACHE_DIR` or `UV_CACHE_DIR` names one. Updates ask
+GitHub's API for the newest release, which takes 60 requests an hour from each IP address; a
+check costs one. `--yes` takes each question's default without asking, which is yes but for a
+reinstall, and `… | MEDIA_TAGGER_VERSION=0.1.0 sh` installs that release in place of the newest;
+`MEDIA_TAGGER_PYTHON` names the Python to use and `MEDIA_TAGGER_REPO` the GitHub repository to
+install from.
 
 It runs where Qt's wheels do: Linux with glibc 2.34 or newer, such as Ubuntu 22.04 and
 24.04, Debian 12 and Fedora 35. Qt brings most of what it needs, and the install names any
@@ -87,8 +88,9 @@ changes none of them. `media-tagger --update` updates from a terminal, and so do
 the install command again.
 
 **Remove:** `sh ~/.local/share/media-tagger/source/scripts/install.sh --uninstall`, or the
-install command with `sh -s -- --uninstall` in place of `sh`. Settings and tags stay, and so
-do uv and its Pythons when the install got them.
+install command with `sh -s -- --uninstall` in place of `sh`. Settings and tags stay. When the
+install downloaded uv, it offers to remove that too, with the Python uv got for Media Tagger;
+anything else of uv's stays.
 
 ### Run the checkout
 
