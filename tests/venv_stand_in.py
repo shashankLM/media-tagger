@@ -1,8 +1,12 @@
 """A venv whose pip only takes notes, for the install script's tests.
 
-The pip adds the pyproject.toml of each folder it installs to pip-installs.json, and writes the
-media-tagger command as an empty script. Run as a script, this makes such a venv in the folder
-named, which is how the stand-ins for python3 and uv make theirs.
+Its pip installs a release's folder as far as the install's checks look, without Qt: it copies
+the package into site-packages, with the dist-info of the version its files say and of PySide6
+6.11.3, writes the media-tagger command, which runs the package, and adds the folder's
+pyproject.toml to pip-installs.json. ``pip check`` fails while the venv holds a file named
+pip-check-fails, saying what that holds, and ``pip list`` lists the dist-infos. Run as a
+script, this makes such a venv in the folder named, which is how the stand-ins for python3 and
+uv make theirs.
 """
 
 from __future__ import annotations
@@ -11,24 +15,60 @@ import subprocess
 import sys
 from pathlib import Path
 
-PIP = """\
-import json, sys
+CHECK_FAILS = "pip-check-fails"
+QT_VERSION = "6.11.3"
+
+PIP = f"""\
+import json, re, shutil, sys, sysconfig
 from pathlib import Path
 
-if sys.argv[1:] != ["--version"]:
-    notes = Path(sys.prefix) / "pip-installs.json"
+prefix = Path(sys.prefix)
+site = Path(sysconfig.get_path("purelib"))
+
+
+def dist_info(name, version):
+    folder = site / f"{{name.replace('-', '_')}}-{{version}}.dist-info"
+    folder.mkdir()
+    (folder / "METADATA").write_text(
+        f"Metadata-Version: 2.1\\nName: {{name}}\\nVersion: {{version}}\\n"
+    )
+
+
+command = sys.argv[1:2]
+if command == ["check"]:
+    broken = prefix / "{CHECK_FAILS}"
+    if broken.exists():
+        print(broken.read_text(), end="")
+        sys.exit(1)
+    print("No broken requirements found.")
+elif command == ["list"]:
+    for folder in sorted(site.glob("*.dist-info")):
+        print(*folder.name.removesuffix(".dist-info").split("-"))
+elif command == ["install"]:
+    source = Path(sys.argv[-1])
+    notes = prefix / "pip-installs.json"
     installs = json.loads(notes.read_text()) if notes.exists() else []
-    installs.append((Path(sys.argv[-1]) / "pyproject.toml").read_text())
+    installs.append((source / "pyproject.toml").read_text())
     notes.write_text(json.dumps(installs))
-    program = Path(sys.prefix) / "bin" / "media-tagger"
-    program.write_text("#!/bin/sh\\n")
+    package = source / "src" / "media_tagger"
+    init = (package / "__init__.py").read_text()
+    version = re.search(r'^__version__ = "(.*)"$', init, re.MULTILINE).group(1)
+    shutil.rmtree(site / "media_tagger", ignore_errors=True)
+    shutil.copytree(package, site / "media_tagger")
+    for folder in site.glob("media_tagger-*.dist-info"):
+        shutil.rmtree(folder)
+    dist_info("media-tagger", version)
+    if not list(site.glob("PySide6-*.dist-info")):
+        dist_info("PySide6", "{QT_VERSION}")
+    program = prefix / "bin" / "media-tagger"
+    program.write_text(f'#!/bin/sh\\nexec {{prefix / "bin" / "python"}} -m media_tagger "$@"\\n')
     program.chmod(0o755)
 print("pip, standing in")
 """
 
 
-def make(venv: Path) -> Path:
-    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
+def site_packages(venv: Path) -> Path:
+    """The venv's site-packages, as its Python has it."""
     purelib = subprocess.run(
         [
             str(venv / "bin" / "python"),
@@ -39,7 +79,12 @@ def make(venv: Path) -> Path:
         text=True,
         check=True,
     ).stdout.strip()
-    pip = Path(purelib) / "pip"
+    return Path(purelib)
+
+
+def make(venv: Path) -> Path:
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
+    pip = site_packages(venv) / "pip"
     pip.mkdir(parents=True)
     (pip / "__init__.py").write_text("", encoding="utf-8")
     (pip / "__main__.py").write_text(PIP, encoding="utf-8")

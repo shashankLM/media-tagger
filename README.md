@@ -46,14 +46,27 @@ environment for them in `~/.local/share/media-tagger`, the `media-tagger` comman
 `~/.local/bin`, and the app menu entry with its icon. The environment remembers which
 release it holds and where it came from, which is how Help > Update knows what to do.
 
+Run again, it looks the install over first. When the release it would install is there
+already, it changes only what is missing or broken: the command, the menu entry, the
+release's files, the Python environment and its packages, the copy of `libxcb-cursor0`. With
+nothing to change it says so and offers to reinstall, in a new Python environment, which
+`--reinstall` does in any case. Another release goes in place of the one there, in the same
+Python environment unless its packages are out of order.
+
+The terminal shows a line a step. The full output of every tool, pip's included, goes to a log
+in `/tmp` (or `$TMPDIR`), which the install names at the end when it changed something or
+failed: that log is the one to look at, or to send, when something goes wrong. A run that
+changes nothing leaves none.
+
 It needs curl or wget; git isn't used. [uv](https://docs.astral.sh/uv/) makes the Python
 environment, on a Python of uv's own that neither apt nor conda changing theirs can break:
 the uv you have (on your PATH, in `~/.local/bin` or `~/.cargo/bin`), or one it gets from
 astral.sh into `~/.local/bin`, without sudo. Only when uv can't be had does `python3` make
 it, which takes Python 3.11 to 3.14 that can make a venv (Ubuntu keeps that in
 `python3-venv`, which needs sudo). Updates ask GitHub's API for the newest release, which
-takes 60 requests an hour from each IP address; a check costs one. `--yes` answers every
-question, and `… | MEDIA_TAGGER_VERSION=0.1.0 sh` installs that release in place of the
+takes 60 requests an hour from each IP address; a check costs one. `--yes` takes each
+question's default without asking, which is yes but for a reinstall, and
+`… | MEDIA_TAGGER_VERSION=0.1.0 sh` installs that release in place of the
 newest; `MEDIA_TAGGER_PYTHON` names the Python to use and `MEDIA_TAGGER_REPO` the GitHub
 repository to install from.
 

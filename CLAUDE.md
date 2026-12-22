@@ -89,9 +89,12 @@ modules that must never import Qt; a new Qt-free module goes on that list.
   env -i HOME=<dir>/home PATH=/usr/bin:/bin PIP_CACHE_DIR=$HOME/.cache/pip \
       sh scripts/install.sh --local
   ```
-- `tests/venv_stand_in.py` makes the venv whose pip only takes notes. The install script's
-  tests stand python3 in (`_python_saying`: the version it claims, venvs with that pip), and
-  uv and astral.sh's installer, through a curl that passes other addresses on.
+- `tests/venv_stand_in.py` makes the venv whose pip only takes notes: it installs the package
+  and dist-infos for it and PySide6 6.11.3, no Qt, and a program that runs the real CLI, and
+  answers `pip check` (failing while `pip-check-fails` is in the venv) and `pip list`. So the
+  install's own checks run for real in it. The install script's tests stand python3 in
+  (`_python_saying`: the version it claims, venvs with that pip), and uv and astral.sh's
+  installer, through a curl that passes other addresses on.
 - `tests/fake_github.py` stands in for GitHub on localhost (API under `/api/v3`, releases,
   tag archives that redirect like codeload), for the install and its updates.
 - `tests/test_release_script.py` runs `scripts/release.sh` on a clone whose GitHub origin
@@ -118,6 +121,23 @@ modules that must never import Qt; a new Qt-free module goes on that list.
 - `install.sh --local[=REV]` (`make install`) packs the clone it runs from with
   `git archive`: the working tree through an index of its own, or a commit. The newest
   release always counts as an update for a local build.
+- Run over the release it would install, install.sh looks the install over and repairs only
+  what it lacks: the venv (Python 3.11 to 3.14 with pip), `update check-packages VERSION`
+  (the release's dist, PySide6 below `_QT_BELOW`, `pip check`), the program, the release
+  copy, the link, the menu entry, `update libraries --check`. Packages out of order get a new
+  venv; a missing program or release copy, install-archive again in the same venv;
+  libxcb-cursor, `update libraries`. With nothing to repair it says so and offers a reinstall
+  in a new venv, default no; `--reinstall` asks with default yes, and `--yes` takes each
+  question's default. Another release goes into the venv there, made again when the new
+  release's check-packages then finds its packages out of order, as Qt 6.12 left them. The
+  checks run the installed release's code, so `check-packages` and `libraries [--check]` must
+  keep working too; releases from before them exit 2, which reads as nothing found.
+- install.sh shows a line a step; every tool's full output goes to a log it makes with mktemp
+  in `${TMPDIR:-/tmp}`, named at the end of a run that changed something or failed and
+  removed otherwise. install-archive gets the path in `MEDIA_TAGGER_INSTALL_LOG`
+  (`update.INSTALL_LOG`) and writes pip's verbose output and its own lines there, leaving the
+  terminal the libraries it added or found missing, and errors. Older releases ignore it and
+  show pip.
 - The user install stays below Qt 6.12 (`update._QT_REQUIREMENT`, handed to pip beside the
   release): 6.12's libQt6Multimedia links libva, which Ubuntu 22.04 and 24.04 desktops don't
   ship, so the app wouldn't start there; 6.11 reaches libva through Qt's stubs. pyproject

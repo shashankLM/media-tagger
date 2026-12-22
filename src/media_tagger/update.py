@@ -41,6 +41,7 @@ import zipfile
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
+from importlib import metadata
 from pathlib import Path
 
 from media_tagger import APP_ID, APP_NAME, __version__
@@ -52,12 +53,15 @@ BRANCH = "main"
 TRACKING = f"refs/remotes/{REMOTE}/{BRANCH}"
 #: Beside the user install's pyvenv.cfg: the repository it came from and the version installed.
 RECORD_NAME = f"{APP_ID}-install.json"
+#: Set by scripts/install.sh: the file that takes the install's full output, pip's included.
+INSTALL_LOG = "MEDIA_TAGGER_INSTALL_LOG"
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 
 _GIT_TIMEOUT_S = 60
 _FETCH_TIMEOUT_S = 300
 _HTTP_TIMEOUT_S = 60
+_PIP_CHECK_TIMEOUT_S = 120
 _SHA = re.compile(r"[0-9a-f]{40}")
 #: A release's version; its tag is "v" and the version.
 _VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
@@ -72,7 +76,10 @@ _DEB_ARCH = {"x86_64": "amd64", "aarch64": "arm64"}
 #: 22.04 and 24.04 desktops don't ship libva, and the app wouldn't start there. 6.11 reaches
 #: libva through Qt's stubs, so it runs without it. 6.11 takes Python up to 3.14, which is
 #: why scripts/install.sh makes the venv with a Python below 3.15.
-_QT_REQUIREMENT = "PySide6<6.12"
+_QT_BELOW = "6.12"
+_QT_REQUIREMENT = f"PySide6<{_QT_BELOW}"
+#: The numbers a version starts with, such as 6.12.0 of 6.12.0rc1.
+_NUMBERS = re.compile(r"[0-9]+(?:\.[0-9]+)*")
 _X11_PLUGIN = "plugins/platforms/libqxcb.so"
 #: Qt's X11 plugin links libxcb-cursor, which Ubuntu desktops leave out. The user install puts
 #: the library of the system's own package, which apt-get downloads without root, in Qt's lib
@@ -311,6 +318,7 @@ def install_archive(
     version: str | None = None,
     local: str | None = None,
     quiet: bool = False,
+    log: Path | None = None,
 ) -> str:
     """Install GitHub's archive of a release of ``repo`` into this venv, and record it.
 
@@ -318,7 +326,8 @@ def install_archive(
     is the one the files say, which must be ``version`` when that is given. ``local`` makes it
     a local build instead, packed from that commit of a clone or from a working tree on it.
     The files then become the user install's own copy, in place of the one before, and keep
-    the install script for --uninstall. Returns the version.
+    the install script for --uninstall. pip's output goes to the terminal, or nowhere with
+    ``quiet``, or to the end of ``log``. Returns the version.
     """
     _require_venv()
     if local is not None and not _SHA.fullmatch(local):
@@ -330,7 +339,7 @@ def install_archive(
             raise UpdateError(f"The archive of {APP_NAME} {version} holds {found} instead.")
         build = Path(temp) / "build"
         shutil.copytree(files, build)
-        _pip_install(build, quiet=quiet)
+        _pip_install(build, quiet=quiet, log=log)
         _replace(install_source(), files)
     installed = Installation(
         Method.USER_INSTALL, installed=commit, repo=repo, version=found, local=local is not None
@@ -339,37 +348,105 @@ def install_archive(
     return found
 
 
-def add_xcb_cursor() -> str:
-    """Put libxcb-cursor in the lib folder of the Qt pip installed in this venv, from the
-    system's own package, where Qt's X11 plugin can't find the library or a copy is there to
-    renew; take the copy away once the system has the package. Returns what to tell the user,
-    "" for nothing."""
-    qt = _qt_folder()
-    plugin = qt / _X11_PLUGIN
-    if not plugin.is_file():
-        return ""
-    copy = qt / "lib" / _XCB_CURSOR
+def package_problem(version: str) -> str:
+    """What keeps the packages in this venv from being release ``version``'s, in a few words
+    for the user; "" when nothing does. pip check also finds what an earlier Qt left behind,
+    which wants the Qt it came with."""
+    try:
+        installed = metadata.version(APP_ID)
+    except metadata.PackageNotFoundError:
+        return f"{APP_NAME}'s own package is missing"
+    if installed != version:
+        return f"the package installed is {APP_NAME} {installed}"
+    try:
+        qt = metadata.version("PySide6")
+    except metadata.PackageNotFoundError:
+        return "Qt (PySide6) is missing"
+    if _numbers(qt) >= _numbers(_QT_BELOW):
+        return f"its Qt is {qt}, and the user install keeps below {_QT_BELOW}"
+    env = {name: value for name, value in os.environ.items() if name != "PYTHONPATH"}
+    try:
+        result = subprocess.run(
+            [sys.executable, "-m", "pip", "check", "--disable-pip-version-check"],
+            env=env,
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=_PIP_CHECK_TIMEOUT_S,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return f"pip check couldn't run: {error}"
+    if result.returncode != 0:
+        said = (result.stdout.strip() or result.stderr.strip()).splitlines()
+        return f"pip check says {said[0]}" if said else f"pip check exited {result.returncode}"
+    return ""
+
+
+class _CursorStep(Enum):
+    """What libxcb-cursor wants in the Qt pip installed in this venv."""
+
+    NOTHING = "nothing"
+    #: Qt's X11 plugin can't find it, and apt can get it.
+    ADD = "add"
+    #: A copy is there, and the system still lacks the package.
+    RENEW = "renew"
+    #: A copy is there, and the system has the package now.
+    REMOVE = "remove"
+
+
+def xcb_cursor_change() -> str:
+    """What ``add_xcb_cursor(renew=False)`` would change, in a line for the user; "" for
+    nothing."""
+    step = _xcb_cursor_step()
     package = system_libs.debian_package(_XCB_CURSOR)
-    if system_libs.installed(package):
+    if step is _CursorStep.ADD:
+        return f"its Qt lacks {package}, which X11 sessions need; apt has it, no sudo needed"
+    if step is _CursorStep.REMOVE:
+        return f"its copy of {package} is to go: the system has the package now"
+    return ""
+
+
+def add_xcb_cursor(*, renew: bool = True) -> str:
+    """Put libxcb-cursor in the lib folder of the Qt pip installed in this venv, from the
+    system's own package, where Qt's X11 plugin can't find the library, or with ``renew``
+    where a copy is there to renew; take the copy away once the system has the package.
+    Returns what to tell the user, "" for nothing."""
+    step = _xcb_cursor_step()
+    package = system_libs.debian_package(_XCB_CURSOR)
+    copy = _qt_folder() / "lib" / _XCB_CURSOR
+    if step is _CursorStep.REMOVE:
         try:
-            copy.unlink(missing_ok=True)
+            copy.unlink()
         except OSError as error:
             return f"Couldn't remove {APP_NAME}'s copy of {package}: {error}"
-        return ""
-    renewing = copy.exists()
-    if not renewing and _XCB_CURSOR not in system_libs.unresolved(plugin):
-        return ""
-    if not system_libs.can_fetch():
+        return f"Removed {APP_NAME}'s copy of {package}: the system has the package now."
+    if step is _CursorStep.NOTHING or (step is _CursorStep.RENEW and not renew):
         return ""
     try:
         system_libs.fetch(_XCB_CURSOR, copy.parent)
     except system_libs.FetchError as error:
-        if renewing:
+        if step is _CursorStep.RENEW:
             return f"Couldn't update {APP_NAME}'s copy of {package}, so it stays as it was: {error}"
         return f"Couldn't get {package} for {APP_NAME}'s Qt without sudo: {error}"
-    if renewing:
+    if step is _CursorStep.RENEW:
         return ""
     return f"Added {package} to {APP_NAME}'s Qt, from apt without sudo: X11 sessions need it."
+
+
+def _xcb_cursor_step() -> _CursorStep:
+    qt = _qt_folder()
+    plugin = qt / _X11_PLUGIN
+    if not plugin.is_file():
+        return _CursorStep.NOTHING
+    copy = qt / "lib" / _XCB_CURSOR
+    if system_libs.installed(system_libs.debian_package(_XCB_CURSOR)):
+        return _CursorStep.REMOVE if copy.exists() or copy.is_symlink() else _CursorStep.NOTHING
+    if copy.exists():
+        return _CursorStep.RENEW
+    if _XCB_CURSOR in system_libs.unresolved(plugin) and system_libs.can_fetch():
+        return _CursorStep.ADD
+    return _CursorStep.NOTHING
 
 
 def missing_libraries() -> str:
@@ -402,11 +479,17 @@ def _qt_folder() -> Path:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """The step scripts/install.sh hands over:
-    ``install-archive ARCHIVE REPO [--version VERSION] [--local COMMIT]``.
+    """The steps scripts/install.sh hands over:
+    ``install-archive ARCHIVE REPO [--version VERSION] [--local COMMIT]`` installs a release,
+    and ``check-packages VERSION`` and ``libraries [--check]`` look over an install of the
+    release asked for, which the script then changes only where they say.
 
-    Every release must take this command as it is: the newest install script hands the
-    archive of any release, even an older one, to that release's own updater.
+    Every release must take install-archive as it is: the newest install script hands the
+    archive of any release, even an older one, to that release's own updater. The script takes
+    the other two missing, as in releases from before them, for nothing to report. With
+    ``MEDIA_TAGGER_INSTALL_LOG`` set, as the script sets it, pip's full output and what
+    install-archive says go to the end of that file, and the terminal gets only what the user
+    must see: the libraries added or missing, and what went wrong.
     """
     parser = argparse.ArgumentParser(
         prog="python -m media_tagger.update",
@@ -428,6 +511,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="ARCHIVE is a local build of a clone at COMMIT, not a release; updates still "
         "come from REPO's releases",
     )
+    check_command = commands.add_parser(
+        "check-packages",
+        help="say what keeps the packages of this venv from being release VERSION's, and exit "
+        "1 if anything does",
+    )
+    check_command.add_argument("version")
+    libraries_command = commands.add_parser(
+        "libraries",
+        help="add or remove libxcb-cursor in this venv's Qt as an install does, without "
+        "renewing a copy, and name the system libraries still missing",
+    )
+    libraries_command.add_argument(
+        "--check", action="store_true", help="say what that would change, and change nothing"
+    )
     clone_command = commands.add_parser(
         "install", help="install CLONE's HEAD: the step install scripts from before releases take"
     )
@@ -441,20 +538,64 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1
         print(f"Installed {APP_NAME} {version}")
         return 0
+    if args.command == "check-packages":
+        if problem := package_problem(args.version):
+            print(problem)
+            return 1
+        return 0
+    if args.command == "libraries":
+        if args.check:
+            lines = [xcb_cursor_change()]
+        else:
+            lines = [add_xcb_cursor(renew=False), missing_libraries()]
+        for line in lines:
+            if line:
+                print(line)
+        return 0
+    return _install_archive_step(args)
+
+
+def _install_archive_step(args: argparse.Namespace) -> int:
+    log = _install_log()
     try:
-        version = install_archive(args.archive, args.repo, version=args.version, local=args.local)
+        version = install_archive(
+            args.archive, args.repo, version=args.version, local=args.local, log=log
+        )
     except UpdateError as error:
-        print(f"{APP_ID}: {error}", file=sys.stderr)
+        _say(f"{APP_ID}: {error}", log, error=True)
         return 1
     if args.local is None:
-        print(f"Installed {APP_NAME} {version} from {args.repo}")
+        installed = f"Installed {APP_NAME} {version} from {args.repo}"
     else:
-        print(f"Installed a local build of {APP_NAME} {version}")
-    if note := add_xcb_cursor():
-        print(note)
-    if missing := missing_libraries():
-        print(missing)
+        installed = f"Installed a local build of {APP_NAME} {version}"
+    if log is None:
+        print(installed)
+    else:
+        _note(log, installed)
+    for line in (add_xcb_cursor(), missing_libraries()):
+        if line:
+            _say(line, log)
     return 0
+
+
+def _install_log() -> Path | None:
+    named = os.environ.get(INSTALL_LOG, "")
+    return Path(named) if named else None
+
+
+def _say(text: str, log: Path | None, *, error: bool = False) -> None:
+    """Print ``text``, on stderr for an ``error``, and add it to ``log`` if there is one."""
+    print(text, file=sys.stderr if error else sys.stdout)
+    if log is not None:
+        _note(log, text)
+
+
+def _note(log: Path, text: str) -> None:
+    try:
+        with log.open("a", encoding="utf-8") as output:
+            output.write(text + "\n")
+    except OSError as error:
+        print(f"{APP_ID}: couldn't add to {log}: {error}", file=sys.stderr)
 
 
 def _clone_of(installation: Installation) -> Path:
@@ -560,6 +701,11 @@ def _tag(version: str) -> str:
 
 def _order(version: str) -> tuple[int, ...]:
     return tuple(int(part) for part in version.split("."))
+
+
+def _numbers(version: str) -> tuple[int, ...]:
+    found = _NUMBERS.match(version)
+    return _order(found.group()) if found else ()
 
 
 def _version_of(files: Path, archive: Path) -> str:
@@ -708,18 +854,20 @@ def _run_git(
         raise UpdateError(f"git {args[0]} gave no answer in {timeout:.0f} seconds.") from error
 
 
-def _pip_install(source: Path, *, quiet: bool) -> None:
-    command = [
-        sys.executable,
-        "-m",
-        "pip",
-        "install",
-        "--disable-pip-version-check",
-        "--no-input",
-        _QT_REQUIREMENT,
-        str(source),
-    ]
+def _pip_install(source: Path, *, quiet: bool, log: Path | None = None) -> None:
+    """Install ``source`` into this venv with pip, below Qt 6.12.
+
+    pip's output goes to the terminal; with ``quiet``, into the error message alone; with
+    ``log``, verbose, to the end of that file, and the error message takes its last lines.
+    """
+    command = [sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "--no-input"]
+    if log is not None:
+        command.append("--verbose")
+    command += [_QT_REQUIREMENT, str(source)]
     env = {name: value for name, value in os.environ.items() if name != "PYTHONPATH"}
+    if log is not None:
+        _pip_into(log, command, env)
+        return
     if not quiet:
         # pip writes past Python's buffers, so what was printed before must go out first.
         sys.stdout.flush()
@@ -739,6 +887,28 @@ def _pip_install(source: Path, *, quiet: bool) -> None:
     if result.returncode != 0:
         reason = _tail(result.stdout) if quiet else "its output above says why."
         raise UpdateError(f"pip couldn't install {APP_NAME}: {reason}")
+
+
+def _pip_into(log: Path, command: list[str], env: dict[str, str]) -> None:
+    """Run pip's ``command`` with its output at the end of ``log``, as it goes, so that a pip
+    stopped halfway leaves what it said; if it fails, say why with its last lines there."""
+    try:
+        with log.open("ab") as output:
+            start = output.tell()
+            try:
+                result = subprocess.run(
+                    command, env=env, stdout=output, stderr=subprocess.STDOUT, check=False
+                )
+            except OSError as error:
+                raise UpdateError(f"Couldn't run pip: {error}") from error
+        if result.returncode == 0:
+            return
+        with log.open("rb") as written:
+            written.seek(start)
+            said = written.read().decode("utf-8", "replace")
+    except OSError as error:
+        raise UpdateError(f"Couldn't write pip's output to {log}: {error}") from error
+    raise UpdateError(f"pip couldn't install {APP_NAME}: {_tail(said)}")
 
 
 def _last_line(output: str) -> str:

@@ -1,4 +1,5 @@
-"""scripts/install.sh, as far as it runs offline: where it installs, its questions, --uninstall.
+"""scripts/install.sh, as far as it runs offline: where it installs, its questions, what it
+changes when run again, --uninstall.
 
 Installing downloads Qt, so a real install is run by hand in a throwaway home instead. Here
 it downloads from a stand-in for GitHub, into a venv whose pip only takes notes. The script
@@ -9,12 +10,17 @@ from __future__ import annotations
 
 import json
 import os
+import platform
+import pwd
 import re
 import shlex
 import shutil
+import signal
+import stat
 import subprocess
 import sys
-from collections.abc import Iterator
+import time
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -28,6 +34,19 @@ from media_tagger.update import Installation, Method
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "install.sh"
 STAND_IN = Path(venv_stand_in.__file__)
+
+
+@pytest.fixture(autouse=True)
+def temp_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The script's TMPDIR, where it keeps its logs and works: one of the test's own."""
+    folder = tmp_path / "tmp"
+    folder.mkdir()
+    monkeypatch.setenv("TMPDIR", str(folder))
+    return folder
+
+
+def _logs(temp_folder: Path) -> list[Path]:
+    return sorted(temp_folder.glob("media-tagger-install.*"))
 
 
 def _run(
@@ -46,11 +65,17 @@ def _run(
     )
 
 
-def _answer_no(script: Path, **env: str) -> subprocess.CompletedProcess[str]:
-    """Run ``script`` on a terminal, answering no."""
+def _on_terminal(
+    *args: str, answer: str, script: Path = SCRIPT, piped: bool = False, **env: str
+) -> subprocess.CompletedProcess[str]:
+    """Run ``script`` on a terminal, typing ``answer`` to its question; ``piped`` hands it to sh
+    on standard input, as ``curl … | sh`` does."""
+    words = " ".join(shlex.quote(argument) for argument in args)
+    quoted = shlex.quote(str(script))
+    command = f"cat {quoted} | sh -s -- {words}" if piped else f"sh {quoted} {words}"
     return subprocess.run(
-        ["script", "-qec", f"sh {shlex.quote(str(script))}", "/dev/null"],
-        input="n\n",
+        ["script", "-qec", command, "/dev/null"],
+        input=f"{answer}\n",
         env={**os.environ, **env},
         capture_output=True,
         text=True,
@@ -72,13 +97,14 @@ def test_unknown_options_are_refused() -> None:
 
 
 @pytest.mark.skipif(shutil.which("script") is None, reason="script(1) gives it a terminal")
-def test_saying_no_to_the_install_changes_nothing() -> None:
+def test_saying_no_to_the_install_changes_nothing(temp_folder: Path) -> None:
     # Were the answer ignored, the download would fail here rather than reach the network.
-    result = _answer_no(SCRIPT, MEDIA_TAGGER_REPO="http://127.0.0.1:9/someone/media-tagger")
+    result = _on_terminal(answer="n", MEDIA_TAGGER_REPO="http://127.0.0.1:9/someone/media-tagger")
     assert result.returncode == 0, result.stdout
     assert "Install Media Tagger? [Y/n]" in result.stdout
     assert "Nothing was changed." in result.stdout
     assert not update.install_source().parent.exists()
+    assert _logs(temp_folder) == [], "a run that changes nothing keeps no log"
 
 
 @pytest.mark.skipif(shutil.which("script") is None, reason="script(1) gives it a terminal")
@@ -91,20 +117,29 @@ def test_from_a_clone_made_over_ssh_it_downloads_from_github_over_https(tmp_path
     subprocess.run(["git", "init", "--quiet", str(clone)], check=True)
     ssh = "git@github.com:someone/media-tagger.git"
     subprocess.run(["git", "-C", str(clone), "remote", "add", "origin", ssh], check=True)
-    result = _answer_no(clone / "scripts" / "install.sh")
+    result = _on_terminal(answer="n", script=clone / "scripts" / "install.sh")
     assert "It comes from https://github.com/someone/media-tagger, and updates" in result.stdout
     assert "Nothing was changed." in result.stdout
 
 
-class _UserInstall:
+class _Places:
+    """Where the user install keeps its parts."""
+
+    def __init__(self, home: Path) -> None:
+        self.source = update.install_source()
+        self.app_dir = self.source.parent
+        self.venv = self.app_dir / "venv"
+        self.program = self.venv / "bin" / "media-tagger"
+        self.bin = home / ".local" / "bin"
+        self.link = self.bin / "media-tagger"
+        self.entry, self.icon = installed_files()
+
+
+class _UserInstall(_Places):
     """The files an install leaves, with a stand-in for the installed command."""
 
     def __init__(self, home: Path) -> None:
-        self.app_dir = update.install_source().parent
-        self.venv = self.app_dir / "venv"
-        self.program = self.venv / "bin" / "media-tagger"
-        self.link = home / ".local" / "bin" / "media-tagger"
-        self.entry, self.icon = installed_files()
+        super().__init__(home)
         self.tags = self.app_dir / "workspaces" / "0123456789abcdef" / "tags.jsonl"
         for path in (self.program, self.link, self.entry, self.icon, self.tags):
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -120,7 +155,9 @@ class _UserInstall:
         self.tags.write_text("{}\n", encoding="utf-8")
 
 
-def test_uninstall_takes_away_the_install_and_keeps_tags(isolated_home: Path) -> None:
+def test_uninstall_takes_away_the_install_and_keeps_tags(
+    isolated_home: Path, temp_folder: Path
+) -> None:
     installed = _UserInstall(isolated_home)
     result = _run("--uninstall")
     assert result.returncode == 0, result.stderr
@@ -129,6 +166,7 @@ def test_uninstall_takes_away_the_install_and_keeps_tags(isolated_home: Path) ->
         assert not path.exists(), path
     assert not installed.link.is_symlink()
     assert installed.tags.is_file()
+    assert _logs(temp_folder) == []
 
 
 def test_uninstall_leaves_what_another_installation_owns(isolated_home: Path) -> None:
@@ -215,6 +253,7 @@ def _uv_stand_in(path: Path, log: Path) -> Path:
     path.write_text(
         "#!/bin/sh\n"
         f'printf "%s %s\\n" "${{UV_PYTHON_PREFERENCE-}}" "$*" >> {log}\n'
+        "echo 'uv, standing in'\n"
         'for venv in "$@"; do :; done\n'
         f'exec {sys.executable} {STAND_IN} "$venv"\n',
         encoding="utf-8",
@@ -306,7 +345,7 @@ def test_a_version_named_is_installed_even_an_older_one(github: FakeGitHub) -> N
     ids=["not a version", "no such release", "no release at all"],
 )
 def test_what_cant_be_installed_changes_nothing(
-    github: FakeGitHub, setting: dict[str, str], reason: str
+    github: FakeGitHub, setting: dict[str, str], reason: str, temp_folder: Path
 ) -> None:
     if "MEDIA_TAGGER_VERSION" in setting:
         github.release("0.1.0", _app_files("0.1.0"))
@@ -314,15 +353,22 @@ def test_what_cant_be_installed_changes_nothing(
     assert result.returncode == 1
     assert re.search(reason, result.stderr), result.stderr
     assert not update.install_source().parent.exists()
+    [log] = _logs(temp_folder)
+    assert result.stderr.endswith(f"Log of this install, for what went wrong: {log}\n")
 
 
-def test_a_release_whose_files_say_another_version_isnt_installed(github: FakeGitHub) -> None:
+def test_a_release_whose_files_say_another_version_isnt_installed(
+    github: FakeGitHub, temp_folder: Path
+) -> None:
     venv = _venv_with_pip_stand_in()
     github.release("0.2.0", _app_files("0.1.9"))
     result = _run(MEDIA_TAGGER_REPO=github.repo)
     assert result.returncode == 1
-    assert "The archive of Media Tagger 0.2.0 holds 0.1.9 instead." in result.stderr
+    reason = "The archive of Media Tagger 0.2.0 holds 0.1.9 instead."
+    assert reason in result.stderr
     assert update.read_record(venv) is None
+    [log] = _logs(temp_folder)
+    assert reason in log.read_text()
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -572,6 +618,7 @@ def _astral(tools: Path, uv_log: Path, *, reachable: bool = True) -> Path:
     installer = release / "install.sh"
     installer.write_text(
         "#!/bin/sh\n"
+        'echo "uv\'s installer, standing in"\n'
         'mkdir -p "$UV_INSTALL_DIR"\n'
         f'cp {release / "uv"} "$UV_INSTALL_DIR/uv"\n'
         f'echo "UV_NO_MODIFY_PATH=$UV_NO_MODIFY_PATH" > {release / "installer.log"}\n',
@@ -629,6 +676,20 @@ def test_without_uv_the_install_gets_it_from_astral(
     assert _uv_ran(log) == [f"only-managed venv --seed --python >=3.11,<3.15 {venv}"]
     assert (bin_dir / "uv").is_file()
     assert update.read_record(venv) is not None
+
+
+def test_a_reinstall_says_it_gets_uv_even_with_a_python_environment_there(
+    github: FakeGitHub, tmp_path: Path, isolated_home: Path
+) -> None:
+    venv = _venv_with_pip_stand_in()
+    tools = _tools(tmp_path / "bin", "curl")
+    _astral(tools, tmp_path / "uv.log")
+    github.release("0.1.0", _app_files("0.1.0"))
+    result = _run("--reinstall", PATH=str(tools), MEDIA_TAGGER_REPO=github.repo)
+    assert result.returncode == 0, result.stderr
+    bin_dir = isolated_home / ".local" / "bin"
+    assert f"  uv, from astral.sh, for the Python it runs on, in {bin_dir}\n" in result.stdout
+    assert f"Made a Python environment in {venv} with uv" in result.stdout
 
 
 @pytest.mark.parametrize("uv", ["out of reach", "failing"])
@@ -689,3 +750,461 @@ def test_a_python_named_makes_the_venv_even_with_uv_at_hand(
     assert f"Made a Python environment in {update.install_source().parent / 'venv'} (" in (
         result.stdout
     )
+
+
+def test_the_terminal_gets_a_line_a_step_and_the_log_everything(
+    github: FakeGitHub, tmp_path: Path, isolated_home: Path, temp_folder: Path
+) -> None:
+    tools = _tools(tmp_path / "bin", "curl")
+    _astral(tools, tmp_path / "uv.log")
+    github.release("0.1.0", _app_files("0.1.0"))
+    result = _run(piped=True, PATH=str(tools), MEDIA_TAGGER_REPO=github.repo)
+    assert result.returncode == 0, result.stderr
+    [log] = _logs(temp_folder)
+    app_dir = update.install_source().parent
+    bin_dir = isolated_home / ".local" / "bin"
+    shown = result.stdout.splitlines()
+    assert shown == [
+        f"This installs the newest Media Tagger for {pwd.getpwuid(os.getuid()).pw_name}, "
+        "without sudo:",
+        f"  the app and a Python environment for it, in {app_dir}",
+        f"  uv, from astral.sh, for the Python it runs on, in {bin_dir}",
+        f"  the media-tagger command, in {bin_dir}",
+        "  an entry in the app menu, with its icon",
+        f"It comes from {github.web}, and updates itself from the releases there.",
+        f"Getting Media Tagger 0.1.0 from {github.web}/archive/refs/tags/v0.1.0.zip",
+        f"Made a Python environment in {app_dir / 'venv'} with uv "
+        f"(Python {platform.python_version()})",
+        "Installing Media Tagger and the Qt it runs on, which takes a few minutes the first time",
+        "",
+        "Media Tagger 0.1.0 is installed.",
+        "Start it from the app menu, or with: media-tagger",
+        f"({bin_dir} isn't on your PATH yet: log in again, or run {bin_dir / 'media-tagger'})",
+        "To update: Help > Update Media Tagger…, or media-tagger --update",
+        f"To remove: {update.install_source() / 'scripts' / 'install.sh'} --uninstall",
+        f"Log of this install: {log}",
+    ]
+    assert result.stderr == "Getting uv from astral.sh, for the Python Media Tagger runs on\n"
+    assert stat.S_IMODE(log.stat().st_mode) == 0o600, "the log is the user's alone"
+    written = log.read_text()
+    assert written.startswith("Media Tagger install, ")
+    for said in ("uv's installer, standing in", "uv, standing in", "pip, standing in"):
+        assert said in written, said
+        assert said not in result.stdout + result.stderr, said
+    assert set(shown) <= set(written.splitlines()), "the log has what the terminal showed"
+    assert [path.name for path in temp_folder.iterdir()] == [log.name], "the work folder goes"
+
+
+def test_an_install_stopped_halfway_names_its_log(
+    github: FakeGitHub, tmp_path: Path, temp_folder: Path
+) -> None:
+    tools = _tools(tmp_path / "bin")
+    started = tmp_path / "uv-started"
+    (tools / "uv").write_text(f"#!/bin/sh\ntouch {started}\nexec sleep 30\n", encoding="utf-8")
+    (tools / "uv").chmod(0o755)
+    github.release("0.1.0", _app_files("0.1.0"))
+    environment = {**os.environ, "PATH": str(tools), "MEDIA_TAGGER_REPO": github.repo}
+    script = subprocess.Popen(
+        ["sh", str(SCRIPT)],
+        env=environment,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        deadline = time.monotonic() + 30
+        while not started.exists():
+            assert time.monotonic() < deadline, "uv never started"
+            time.sleep(0.05)
+        os.killpg(script.pid, signal.SIGTERM)
+        _, said = script.communicate(timeout=30)
+    finally:
+        if script.poll() is None:
+            os.killpg(script.pid, signal.SIGKILL)
+            script.wait()
+    assert script.returncode == 143
+    [log] = _logs(temp_folder)
+    assert said.endswith(f"Log of this install, for what went wrong: {log}\n")
+    assert [path.name for path in temp_folder.iterdir()] == [log.name], "the work folder goes"
+
+
+NOTHING_TO_CHANGE = (
+    "Media Tagger 0.1.0 is installed already, and all in order: nothing to change.\n"
+)
+PIP_CHECK_FAILED = "pyside6-addons 6.12.0 requires shiboken6, which is not installed.\n"
+NEW_VENV = "only-managed venv --seed --python >=3.11,<3.15 {venv}"
+
+
+@pytest.fixture
+def installed(github: FakeGitHub, isolated_home: Path, temp_folder: Path) -> _Places:
+    """Media Tagger 0.1.0, the newest release, as the script installs it, without its log."""
+    _venv_with_pip_stand_in()
+    github.release("0.1.0", _app_files("0.1.0"))
+    result = _run(piped=True, MEDIA_TAGGER_REPO=github.repo)
+    assert result.returncode == 0, result.stderr
+    for log in _logs(temp_folder):
+        log.unlink()
+    return _Places(isolated_home)
+
+
+def _archives(github: FakeGitHub) -> list[str]:
+    """The archives of releases the script downloaded."""
+    return [seen.path for seen in github.requests if seen.path.startswith("/codeload/")]
+
+
+def _pip_installs(venv: Path) -> list[str]:
+    return json.loads((venv / "pip-installs.json").read_text(encoding="utf-8"))
+
+
+def _uv_at_hand(tmp_path: Path) -> tuple[Path, Path]:
+    """This system's commands and a uv stand-in, for runs that make the venv again; returns the
+    folder of commands and the file of uv's notes."""
+    tools = _tools(tmp_path / "bin")
+    notes = tmp_path / "uv.log"
+    _uv_stand_in(tools / "uv", notes)
+    return tools, notes
+
+
+def _site(places: _Places) -> Path:
+    return venv_stand_in.site_packages(places.venv)
+
+
+def _updater(places: _Places, code: str) -> None:
+    """Put ``code`` in place of the installed release's updater, which the script asks about
+    its packages and libraries."""
+    package = _site(places) / "media_tagger"
+    shutil.rmtree(package / "__pycache__", ignore_errors=True)
+    (package / "update.py").write_text(code, encoding="utf-8")
+
+
+def _metadata(places: _Places, folder: str, name: str, version: str) -> None:
+    """Have the venv's dist-info ``folder`` say that ``name`` is ``version``."""
+    (_site(places) / folder / "METADATA").write_text(
+        f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n", encoding="utf-8"
+    )
+
+
+@pytest.mark.parametrize("args", [[], ["--yes"]], ids=["no terminal", "--yes"])
+def test_run_again_over_the_release_installed_it_changes_nothing(
+    args: list[str], installed: _Places, github: FakeGitHub, temp_folder: Path
+) -> None:
+    downloaded = _archives(github)
+    result = _run(*args, piped=True)
+    assert result.returncode == 0, result.stderr
+    assert (result.stdout, result.stderr) == (NOTHING_TO_CHANGE, "")
+    assert _archives(github) == downloaded
+    assert _pip_installs(installed.venv) == ["# 0.1.0\n"]
+    assert _logs(temp_folder) == [], "a run that changes nothing keeps no log"
+
+
+def test_the_repository_named_without_git_is_the_one_installed_from(
+    installed: _Places, github: FakeGitHub
+) -> None:
+    result = _run(piped=True, MEDIA_TAGGER_REPO=github.web)
+    assert (result.stdout, result.stderr) == (NOTHING_TO_CHANGE, "")
+
+
+def test_a_release_of_another_repository_goes_in_place_of_the_one_installed(
+    installed: _Places, github: FakeGitHub, temp_folder: Path
+) -> None:
+    github.old_name = "tagger"
+    other = github.web.removesuffix(github.web.rsplit("/", 1)[1]) + "tagger"
+    result = _run(piped=True, MEDIA_TAGGER_REPO=other)
+    assert result.returncode == 0, result.stderr
+    assert "Media Tagger 0.1.0 is installed.\n" in result.stdout
+    [log] = _logs(temp_folder)
+    asked = f"Install Media Tagger 0.1.0 from {other} in its place? [Y/n] y (no terminal to ask on)"
+    assert asked in log.read_text()
+
+
+@pytest.mark.skipif(shutil.which("script") is None, reason="script(1) gives it a terminal")
+def test_a_reinstall_is_offered_and_not_taken_by_default(
+    installed: _Places, github: FakeGitHub
+) -> None:
+    downloaded = _archives(github)
+    result = _on_terminal(answer="", piped=True)
+    assert result.returncode == 0, result.stdout
+    assert "nothing to change.\n" in result.stdout
+    assert "Reinstall it anyway? [y/N]" in result.stdout
+    assert _archives(github) == downloaded
+
+
+@pytest.mark.parametrize("how", ["--reinstall", "yes on the terminal"])
+def test_a_reinstall_makes_the_python_environment_again(
+    how: str, installed: _Places, github: FakeGitHub, tmp_path: Path
+) -> None:
+    if how != "--reinstall" and shutil.which("script") is None:
+        pytest.skip("script(1) gives it a terminal")
+    tools, uv_notes = _uv_at_hand(tmp_path)
+    (installed.venv / "left-behind").touch()
+    downloaded = len(_archives(github))
+    if how == "--reinstall":
+        result = _run("--reinstall", piped=True, PATH=str(tools))
+    else:
+        result = _on_terminal(answer="y", piped=True, PATH=str(tools))
+        assert "Reinstall it anyway? [y/N]" in result.stdout
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Media Tagger 0.1.0 is installed.\n" in result.stdout
+    assert _uv_ran(uv_notes) == [NEW_VENV.format(venv=installed.venv)]
+    assert not (installed.venv / "left-behind").exists()
+    assert _pip_installs(installed.venv) == ["# 0.1.0\n"]
+    assert len(_archives(github)) == downloaded + 1
+
+
+def _command_elsewhere(places: _Places) -> None:
+    places.link.unlink()
+    places.link.symlink_to("/elsewhere/media-tagger")
+
+
+def _entry_of_another(places: _Places) -> None:
+    places.entry.write_text(
+        "[Desktop Entry]\nExec=/checkout/bin/media-tagger %F\n", encoding="utf-8"
+    )
+
+
+@pytest.mark.parametrize(
+    ("damage", "lacking", "done"),
+    [
+        (
+            lambda places: places.link.unlink(),
+            "the media-tagger command is missing from {bin}",
+            "Put the media-tagger command back in {bin}.",
+        ),
+        (
+            _command_elsewhere,
+            "the media-tagger command in {bin} leads to /elsewhere/media-tagger",
+            "Put the media-tagger command back in {bin}.",
+        ),
+        (
+            lambda places: places.entry.unlink(),
+            "its entry in the app menu is missing",
+            "Put Media Tagger back in the app menu.",
+        ),
+        (
+            _entry_of_another,
+            "the entry in the app menu starts another Media Tagger",
+            "Put Media Tagger back in the app menu.",
+        ),
+        (
+            lambda places: places.icon.unlink(),
+            "its icon in the app menu is missing",
+            "Put Media Tagger back in the app menu.",
+        ),
+        (
+            lambda places: (places.link.unlink(), places.icon.unlink()),
+            "the media-tagger command is missing from {bin}\n  its icon in the app menu is missing",
+            "Put the media-tagger command back in {bin}.\nPut Media Tagger back in the app menu.",
+        ),
+    ],
+    ids=["no command", "command elsewhere", "no entry", "entry of another", "no icon", "both"],
+)
+def test_what_the_install_lacks_is_put_back_alone(
+    damage: Callable[[_Places], object],
+    lacking: str,
+    done: str,
+    installed: _Places,
+    github: FakeGitHub,
+    temp_folder: Path,
+) -> None:
+    damage(installed)
+    downloaded = _archives(github)
+    result = _run(piped=True)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.startswith(
+        f"Media Tagger 0.1.0 is installed, but:\n  {lacking.format(bin=installed.bin)}\n"
+        f"{done.format(bin=installed.bin)}\n\nMedia Tagger 0.1.0 is installed.\n"
+    )
+    assert installed.link.readlink() == installed.program
+    assert f"Exec={installed.program} %F\n" in installed.entry.read_text(encoding="utf-8")
+    assert installed.icon.is_file()
+    assert _archives(github) == downloaded
+    assert _pip_installs(installed.venv) == ["# 0.1.0\n"]
+    [log] = _logs(temp_folder)
+    assert result.stdout.endswith(f"Log of this install: {log}\n")
+    assert "Repair it? [Y/n] y (no terminal to ask on)\n" in log.read_text()
+
+
+@pytest.mark.parametrize(
+    ("damage", "lacking"),
+    [
+        (
+            lambda places: shutil.rmtree(places.source),
+            "its copy of the release, which --uninstall runs, is missing from {source}",
+        ),
+        (
+            lambda places: places.program.unlink(),
+            "the media-tagger program is missing from its Python environment",
+        ),
+    ],
+    ids=["release copy", "program"],
+)
+def test_a_part_of_the_release_missing_installs_it_again_in_its_python_environment(
+    damage: Callable[[_Places], object],
+    lacking: str,
+    installed: _Places,
+    github: FakeGitHub,
+    tmp_path: Path,
+) -> None:
+    tools, uv_notes = _uv_at_hand(tmp_path)
+    damage(installed)
+    result = _run(piped=True, PATH=str(tools))
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.startswith(
+        f"Media Tagger 0.1.0 is installed, but:\n  {lacking.format(source=installed.source)}\n"
+        f"Getting Media Tagger 0.1.0 from {github.web}/archive/refs/tags/v0.1.0.zip\n"
+    )
+    assert _uv_ran(uv_notes) == [], "its Python environment stays"
+    assert _pip_installs(installed.venv) == ["# 0.1.0\n", "# 0.1.0\n"]
+    assert os.access(installed.source / "scripts" / "install.sh", os.X_OK)
+    assert os.access(installed.program, os.X_OK)
+
+
+def _python_3_15(places: _Places) -> None:
+    (places.venv / "bin" / "python").unlink()
+    _python_saying((3, 15), places.venv / "bin" / "python")
+
+
+@pytest.mark.parametrize(
+    ("damage", "lacking"),
+    [
+        (
+            lambda places: (places.venv / venv_stand_in.CHECK_FAILS).write_text(PIP_CHECK_FAILED),
+            f"pip check says {PIP_CHECK_FAILED.strip()}",
+        ),
+        (
+            lambda places: _metadata(
+                places, f"PySide6-{venv_stand_in.QT_VERSION}.dist-info", "PySide6", "6.12.0"
+            ),
+            "its Qt is 6.12.0, and the user install keeps below 6.12",
+        ),
+        (
+            lambda places: _metadata(
+                places, "media_tagger-0.1.0.dist-info", "media-tagger", "0.0.9"
+            ),
+            "the package installed is Media Tagger 0.0.9",
+        ),
+        (
+            lambda places: shutil.rmtree(_site(places) / "media_tagger"),
+            "Media Tagger's own package is missing or broken",
+        ),
+        (
+            lambda places: shutil.rmtree(_site(places) / "pip"),
+            "its Python environment has no pip that works",
+        ),
+        (_python_3_15, "its Python environment runs a Python other than 3.11 to 3.14"),
+    ],
+    ids=["pip check", "Qt 6.12", "another version", "no package", "no pip", "Python 3.15"],
+)
+def test_packages_out_of_order_get_a_new_python_environment(
+    damage: Callable[[_Places], object],
+    lacking: str,
+    installed: _Places,
+    github: FakeGitHub,
+    tmp_path: Path,
+) -> None:
+    tools, uv_notes = _uv_at_hand(tmp_path)
+    damage(installed)
+    result = _run(piped=True, PATH=str(tools))
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.startswith(
+        f"Media Tagger 0.1.0 is installed, but:\n  {lacking}\nGetting Media Tagger 0.1.0 from "
+    )
+    assert _uv_ran(uv_notes) == [NEW_VENV.format(venv=installed.venv)]
+    assert _pip_installs(installed.venv) == ["# 0.1.0\n"]
+    record = update.read_record(installed.venv)
+    assert record is not None and record.version == "0.1.0"
+
+
+def test_a_new_release_gets_a_new_python_environment_when_its_packages_are_out_of_order(
+    installed: _Places, github: FakeGitHub, tmp_path: Path
+) -> None:
+    """As a release before the Qt pin can leave them: the new release's own check finds it."""
+    tools, uv_notes = _uv_at_hand(tmp_path)
+    (installed.venv / venv_stand_in.CHECK_FAILS).write_text(PIP_CHECK_FAILED, encoding="utf-8")
+    second = github.release("0.2.0", _app_files("0.2.0"))
+    downloaded = len(_archives(github))
+    result = _run(piped=True, PATH=str(tools))
+    assert result.returncode == 0, result.stderr
+    assert (
+        "Making the Python environment again, as its packages are out of order: "
+        f"pip check says {PIP_CHECK_FAILED}"
+    ) in result.stdout
+    assert _uv_ran(uv_notes) == [NEW_VENV.format(venv=installed.venv)]
+    assert _pip_installs(installed.venv) == ["# 0.2.0\n"]
+    assert update.read_record(installed.venv) == _installed("0.2.0", second, github)
+    assert len(_archives(github)) == downloaded + 1, "the release is downloaded once"
+
+
+@pytest.mark.parametrize(
+    ("check", "fix", "shown"),
+    [
+        (
+            "its Qt lacks libxcb-cursor0",
+            "Added libxcb-cursor0 to its Qt.",
+            "Media Tagger 0.1.0 is installed, but:\n  its Qt lacks libxcb-cursor0\n"
+            "Added libxcb-cursor0 to its Qt.\n\nMedia Tagger 0.1.0 is installed.\n",
+        ),
+        (
+            "",
+            "It needs libxkbcommon-x11.so.0.",
+            f"{NOTHING_TO_CHANGE}It needs libxkbcommon-x11.so.0.\n",
+        ),
+    ],
+    ids=["libxcb-cursor", "libraries missing"],
+)
+def test_the_releases_own_updater_sees_to_its_libraries(
+    check: str, fix: str, shown: str, installed: _Places, github: FakeGitHub
+) -> None:
+    _updater(
+        installed,
+        "import sys\n"
+        'if sys.argv[1:] == ["libraries", "--check"]:\n'
+        f"    print({check!r})\n"
+        'elif sys.argv[1:] == ["libraries"]:\n'
+        f"    print({fix!r})\n",
+    )
+    downloaded = _archives(github)
+    result = _run(piped=True)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.startswith(shown)
+    assert _archives(github) == downloaded
+
+
+OLD_UPDATER = (
+    "import argparse\n"
+    'parser = argparse.ArgumentParser(prog="python -m media_tagger.update")\n'
+    'parser.add_argument("command", choices=["install-archive", "install"])\n'
+    "parser.parse_known_args()\n"
+)
+
+
+def test_a_release_from_before_its_checks_is_looked_over_as_far_as_the_script_can(
+    installed: _Places, temp_folder: Path
+) -> None:
+    _updater(installed, OLD_UPDATER)
+    installed.link.unlink()
+    result = _run(piped=True)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.startswith(
+        "Media Tagger 0.1.0 is installed, but:\n"
+        f"  the media-tagger command is missing from {installed.bin}\n"
+        f"Put the media-tagger command back in {installed.bin}.\n\n"
+    )
+    assert result.stderr == ""
+    [log] = _logs(temp_folder)
+    assert "invalid choice: 'check-packages'" in log.read_text()
+    assert _run(piped=True).stdout == NOTHING_TO_CHANGE
+
+
+def test_a_local_build_gives_way_to_the_release_of_its_version(
+    clone: Path, github: FakeGitHub
+) -> None:
+    venv = _venv_with_pip_stand_in()
+    _git(clone, "remote", "set-url", "origin", github.repo)
+    assert _run("--local=HEAD", script=clone / "scripts" / "install.sh").returncode == 0
+    release = github.release("0.3.0", _app_files("0.3.0"))
+    result = _run(piped=True)
+    assert result.returncode == 0, result.stderr
+    assert "Media Tagger 0.3.0 is installed.\n" in result.stdout
+    assert update.read_record(venv) == _installed("0.3.0", release, github)
