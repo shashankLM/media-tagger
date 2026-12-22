@@ -678,6 +678,20 @@ def test_without_uv_the_install_gets_it_from_astral(
     assert update.read_record(venv) is not None
 
 
+def test_a_reinstall_says_it_gets_uv_even_with_a_python_environment_there(
+    github: FakeGitHub, tmp_path: Path, isolated_home: Path
+) -> None:
+    venv = _venv_with_pip_stand_in()
+    tools = _tools(tmp_path / "bin", "curl")
+    _astral(tools, tmp_path / "uv.log")
+    github.release("0.1.0", _app_files("0.1.0"))
+    result = _run("--reinstall", PATH=str(tools), MEDIA_TAGGER_REPO=github.repo)
+    assert result.returncode == 0, result.stderr
+    bin_dir = isolated_home / ".local" / "bin"
+    assert f"  uv, from astral.sh, for the Python it runs on, in {bin_dir}\n" in result.stdout
+    assert f"Made a Python environment in {venv} with uv" in result.stdout
+
+
 @pytest.mark.parametrize("uv", ["out of reach", "failing"])
 def test_python3_makes_the_venv_when_uv_cant(uv: str, github: FakeGitHub, tmp_path: Path) -> None:
     log = tmp_path / "uv.log"
@@ -977,8 +991,13 @@ def _entry_of_another(places: _Places) -> None:
             "its icon in the app menu is missing",
             "Put Media Tagger back in the app menu.",
         ),
+        (
+            lambda places: (places.link.unlink(), places.icon.unlink()),
+            "the media-tagger command is missing from {bin}\n  its icon in the app menu is missing",
+            "Put the media-tagger command back in {bin}.\nPut Media Tagger back in the app menu.",
+        ),
     ],
-    ids=["no command", "command elsewhere", "no entry", "entry of another", "no icon"],
+    ids=["no command", "command elsewhere", "no entry", "entry of another", "no icon", "both"],
 )
 def test_what_the_install_lacks_is_put_back_alone(
     damage: Callable[[_Places], object],
@@ -1182,9 +1201,10 @@ def test_a_local_build_gives_way_to_the_release_of_its_version(
     clone: Path, github: FakeGitHub
 ) -> None:
     venv = _venv_with_pip_stand_in()
+    _git(clone, "remote", "set-url", "origin", github.repo)
     assert _run("--local=HEAD", script=clone / "scripts" / "install.sh").returncode == 0
     release = github.release("0.3.0", _app_files("0.3.0"))
-    result = _run(piped=True, MEDIA_TAGGER_REPO=github.repo)
+    result = _run(piped=True)
     assert result.returncode == 0, result.stderr
     assert "Media Tagger 0.3.0 is installed.\n" in result.stdout
     assert update.read_record(venv) == _installed("0.3.0", release, github)
