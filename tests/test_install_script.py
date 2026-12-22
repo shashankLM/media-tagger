@@ -965,6 +965,23 @@ def test_uninstall_takes_away_uv_alone_when_the_venv_runs_on_another_python(
     assert (pythons / UV_PYTHON).is_dir()
 
 
+def test_uninstall_finds_uvs_python_through_a_linked_data_folder(
+    isolated_home: Path, tmp_path: Path
+) -> None:
+    """As when ~/.local/share is a link to another disk: uv names the folder of its Pythons
+    through the link."""
+    disk = tmp_path / "disk"
+    disk.mkdir()
+    (isolated_home / ".local").mkdir()
+    (isolated_home / ".local" / "share").symlink_to(disk)
+    installed = _UserInstall(isolated_home)
+    pythons = _downloaded_uv(installed, tmp_path / "uv.log")
+    result = _run("--uninstall")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "Removed Media Tagger, uv and its Python. Settings and tags are kept.\n"
+    assert not (pythons / UV_PYTHON).exists()
+
+
 def test_uninstall_leaves_what_else_uv_holds(isolated_home: Path, tmp_path: Path) -> None:
     installed = _UserInstall(isolated_home)
     pythons = _downloaded_uv(installed, tmp_path / "uv.log")
