@@ -857,10 +857,13 @@ def _run_git(
 def _pip_install(source: Path, *, quiet: bool, log: Path | None = None) -> None:
     """Install ``source`` into this venv with pip, below Qt 6.12.
 
-    pip's output goes to the terminal; with ``quiet``, into the error message alone; with
-    ``log``, verbose, to the end of that file, and the error message takes its last lines.
+    pip keeps no cache of what it downloads, Qt's few hundred MB among it, unless PIP_CACHE_DIR
+    names one. Its output goes to the terminal; with ``quiet``, into the error message alone;
+    with ``log``, verbose, to the end of that file, and the error message takes its last lines.
     """
     command = [sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "--no-input"]
+    if not os.environ.get("PIP_CACHE_DIR"):
+        command.append("--no-cache-dir")
     if log is not None:
         command.append("--verbose")
     command += [_QT_REQUIREMENT, str(source)]
