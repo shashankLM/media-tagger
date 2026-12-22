@@ -125,8 +125,13 @@ modules that must never import Qt; a new Qt-free module goes on that list.
   makes the venv with 3.11 to 3.14: move both bounds together.
 - After an install or `--update`, `update.missing_libraries()` runs ldd on the Qt files pip
   installed and names the system libraries it can't find, by what needs them, with the apt
-  command (`core/system_libs.py`). Default Ubuntu desktops lack libxcb-cursor0, which only
-  X11 sessions need. PySide6's wheels need glibc 2.34: Ubuntu 22.04 and newer.
+  command (`core/system_libs.py`). PySide6's wheels need glibc 2.34: Ubuntu 22.04 and newer.
+- Default Ubuntu desktops lack libxcb-cursor0, which Qt's X11 plugin links. Before that
+  report, `update.add_xcb_cursor()` puts the library of the system's own package in the venv's
+  `PySide6/Qt/lib`, where the plugin looks first: `system_libs.fetch` runs `apt-get download`
+  and `dpkg-deb -x`, no root. Each install fetches it again while dpkg lacks the package, and
+  drops it once dpkg has it. Only this library: what it needs ships on Ubuntu desktops, and a
+  copy of a GL or EGL library would break the drivers'.
 - install.sh makes the venv with uv, on a Python of uv's own (`UV_PYTHON_PREFERENCE=
   only-managed`) that apt or conda changing theirs can't break: the uv on PATH, in
   `~/.local/bin` or `~/.cargo/bin`, or one it downloads from astral.sh, which the summary

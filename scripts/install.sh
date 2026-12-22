@@ -7,6 +7,9 @@
 #   ~/.local/bin/media-tagger            the command
 #   the app menu entry and icon
 #
+# On Debian and Ubuntu without libxcb-cursor0, which Qt needs in X11 sessions, the venv's Qt
+# gets that library from apt, without sudo (update.add_xcb_cursor).
+#
 # Run it again to update or repair the install; Help > Update Media Tagger… and
 # `media-tagger --update` update it too. --uninstall takes it all away; settings and tags stay.
 #

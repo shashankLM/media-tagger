@@ -59,9 +59,11 @@ repository to install from.
 
 It runs where Qt's wheels do: Linux with glibc 2.34 or newer, such as Ubuntu 22.04 and
 24.04, Debian 12 and Fedora 35. Qt brings most of what it needs, and the install names any
-system library Qt links that isn't installed, with the command that installs it. On default
-Ubuntu desktops that's `libxcb-cursor0`, which only X11 sessions (Ubuntu on Xorg) need:
-`sudo apt install libxcb-cursor0`. A video that can't play for want of a library says which.
+system library Qt links that isn't installed, with the command that installs it. Default
+Ubuntu desktops lack only `libxcb-cursor0`, which X11 sessions (Ubuntu on Xorg) need, so on
+Debian and Ubuntu the install adds it to the app's own Qt, from apt and without sudo; once the
+system has the package, the next install or update drops that copy. A video that can't play
+for want of a library says which.
 
 **Update:** Help > Update Media Tagger… says whether a newer release is out, installs it
 when you say so and offers to restart into it. It never goes back by itself; Specific
