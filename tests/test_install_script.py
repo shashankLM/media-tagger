@@ -721,24 +721,29 @@ def test_the_uv_at_hand_makes_the_venv_on_a_python_of_its_own(
     assert not _Places(isolated_home).downloaded_uv.exists(), "a uv at hand is the user's"
 
 
-@pytest.mark.parametrize("named", [False, True], ids=["no cache named", "caches named"])
+@pytest.mark.parametrize(
+    "named",
+    [(), ("PIP",), ("UV",), ("PIP", "UV")],
+    ids=["no cache named", "pip cache named", "uv cache named", "both named"],
+)
 def test_pip_and_uv_keep_no_cache_unless_one_is_named(
-    named: bool, github: FakeGitHub, tmp_path: Path
+    named: tuple[str, ...], github: FakeGitHub, tmp_path: Path
 ) -> None:
-    """What they download, Qt's few hundred MB among it, would stay in their caches."""
+    """What they download, Qt's few hundred MB among it, would stay in their caches. A cache
+    named for one of them leaves the other without."""
     log = tmp_path / "uv.log"
     tools = _tools(tmp_path / "bin")
     _uv_stand_in(tools / "uv", log)
-    caches = {"PIP_CACHE_DIR": str(tmp_path / "pip"), "UV_CACHE_DIR": str(tmp_path / "uv")}
+    caches = {f"{tool}_CACHE_DIR": str(tmp_path / tool.lower()) for tool in named}
     github.release("0.1.0", _app_files("0.1.0"))
-    result = _run(PATH=str(tools), MEDIA_TAGGER_REPO=github.repo, **(caches if named else {}))
+    result = _run(PATH=str(tools), MEDIA_TAGGER_REPO=github.repo, **caches)
     assert result.returncode == 0, result.stderr
     venv = update.install_source().parent / "venv"
-    assert _uv_ran(log) == [_new_venv(venv, cache_named=named)]
+    assert _uv_ran(log) == [_new_venv(venv, cache_named="UV" in named)]
     [run] = _pip_runs(venv)
-    assert run["PIP_NO_CACHE_DIR"] == (None if named else "1")
+    assert run["PIP_NO_CACHE_DIR"] == (None if "PIP" in named else "1")
     assert isinstance(run["options"], list)
-    assert ("--no-cache-dir" in run["options"]) == (not named)
+    assert ("--no-cache-dir" in run["options"]) == ("PIP" not in named)
 
 
 def test_without_uv_the_install_gets_it_from_astral(
