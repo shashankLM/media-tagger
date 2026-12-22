@@ -191,13 +191,19 @@ def test_a_library_comes_from_its_package_as_apt_get_downloads_it(
     assert log.read_text().splitlines() == ["download libxcb-cursor0"]
 
 
-@pytest.mark.parametrize("package", ["without the library", "linking out of the package"])
+@pytest.mark.parametrize(
+    "package", ["without the library", "linking to nothing", "linking out of the package"]
+)
 def test_a_package_without_the_library_puts_nothing_in_place(
     package: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     outside = tmp_path / "outside.so"
     outside.write_text("not from the package")
-    links = {SONAME_LINK: str(outside)} if package == "linking out of the package" else {}
+    links = {
+        "without the library": {},
+        "linking to nothing": {SONAME_LINK: "libxcb-cursor.so.0.0.0"},
+        "linking out of the package": {SONAME_LINK: str(outside)},
+    }[package]
     deb = _deb(tmp_path, {COPYRIGHT: "MIT"}, links)
     _apt_get(tmp_path, f"cp {deb} .\n", monkeypatch)
     folder = tmp_path / "qt-lib"
@@ -211,7 +217,7 @@ def test_a_package_without_the_library_puts_nothing_in_place(
     ("serve", "why"),
     [
         (
-            'echo "E: Unable to locate package $2" >&2\nexit 100\n',
+            'echo "W: a warning first" >&2\necho "E: Unable to locate package $2" >&2\nexit 100\n',
             "apt-get failed: E: Unable to locate package libxcb-cursor0",
         ),
         ("exit 0\n", "apt-get download libxcb-cursor0 gave no package to unpack"),
@@ -251,12 +257,18 @@ def test_a_package_dpkg_deb_cant_unpack_puts_nothing_in_place(
     assert list(folder.iterdir()) == []
 
 
-def test_a_folder_it_cant_write_to_is_said(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("folder", ["missing", "with a folder in the library's place"])
+def test_a_folder_it_cant_put_the_library_in_is_said_and_left_as_it_was(
+    folder: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     links = {SONAME_LINK: "libxcb-cursor.so.0.0.0"}
     deb = _deb(tmp_path, {LIBRARY: "the library"}, links)
     _apt_get(tmp_path, f"cp {deb} .\n", monkeypatch)
-    folder = tmp_path / "nowhere"
-    where = re.escape(str(folder))
+    target = tmp_path / "qt-lib"
+    if folder != "missing":
+        (target / "libxcb-cursor.so.0" / "in the way").mkdir(parents=True)
+    where = re.escape(str(target))
     with pytest.raises(FetchError, match=rf"^couldn't put libxcb-cursor\.so\.0 in {where}: "):
-        fetch("libxcb-cursor.so.0", folder)
-    assert not folder.exists()
+        fetch("libxcb-cursor.so.0", target)
+    left = sorted(path.name for path in target.iterdir()) if target.exists() else None
+    assert left == (None if folder == "missing" else ["libxcb-cursor.so.0"])
