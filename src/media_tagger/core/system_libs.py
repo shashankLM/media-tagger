@@ -124,9 +124,12 @@ def fetch(soname: str, folder: Path) -> None:
 
 def _library_in(files: Path, soname: str) -> Path | None:
     """The file ``soname`` names in the unpacked package ``files``, its link followed no
-    further than the package."""
+    further than the package. Every entry is looked at: Python before 3.13 globs past a link
+    to nothing by its name, and later ones find it."""
     root = files.resolve()
-    for path in sorted(files.rglob(soname)):
+    for path in sorted(files.rglob("*")):
+        if path.name != soname:
+            continue
         library = path.resolve()
         if library.is_file() and library.is_relative_to(root):
             return library
