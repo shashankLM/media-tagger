@@ -81,9 +81,10 @@ modules that must never import Qt; a new Qt-free module goes on that list.
 - `without_libva` makes Qt Multimedia's import fail as Qt 6.12's does without libva. `apt`
   runs a test twice, with apt-get on PATH and without; PATH is that one folder then.
 - The install script's tests run it without a terminal, so its questions take their
-  defaults. A real install downloads Qt: try one by hand in a throwaway home, as a local
-  build of this checkout (`make install` does the same in your own home). Downloading a
-  release needs one on GitHub.
+  defaults; `_on_terminal` gives it one, in plain output unless the test empties `NO_COLOR`.
+  A real install downloads Qt: try one by hand in a throwaway home, as a local build of this
+  checkout (`make install` does the same in your own home). Downloading a release needs one
+  on GitHub.
 
   ```bash
   env -i HOME=<dir>/home PATH=/usr/bin:/bin PIP_CACHE_DIR=$HOME/.cache/pip \
@@ -132,9 +133,13 @@ modules that must never import Qt; a new Qt-free module goes on that list.
   release's check-packages then finds its packages out of order, as Qt 6.12 left them. The
   checks run the installed release's code, so `check-packages` and `libraries [--check]` must
   keep working too; releases from before them exit 2, which reads as nothing found.
-- install.sh shows a line a step; every tool's full output goes to a log it makes with mktemp
-  in `${TMPDIR:-/tmp}`, named at the end of a run that changed something or failed and
-  removed otherwise. install-archive gets the path in `MEDIA_TAGGER_INSTALL_LOG`
+- install.sh shows a line a step (`step`: `==> …`, as the step starts), paths under HOME as
+  `~`, and how to start, update and remove the app only after a first install; URLs, paths,
+  the venv's Python and why a venv is made again go to the log alone (`note`). Colors go out
+  only when stdout and stderr are both terminals, without `NO_COLOR` or `TERM=dumb`. Every
+  tool's full output goes to a log it makes with mktemp in `${TMPDIR:-/tmp}`, the script's own
+  lines timed, named at the end of a run that changed something or failed and removed
+  otherwise. install-archive gets the path in `MEDIA_TAGGER_INSTALL_LOG`
   (`update.INSTALL_LOG`) and writes pip's verbose output and its own lines there, leaving the
   terminal the libraries it added or found missing, and errors. Older releases ignore it and
   show pip.
