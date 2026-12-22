@@ -52,6 +52,8 @@ BRANCH = "main"
 TRACKING = f"refs/remotes/{REMOTE}/{BRANCH}"
 #: Beside the user install's pyvenv.cfg: the repository it came from and the version installed.
 RECORD_NAME = f"{APP_ID}-install.json"
+#: Set by scripts/install.sh: the file that takes the install's full output, pip's included.
+INSTALL_LOG = "MEDIA_TAGGER_INSTALL_LOG"
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 
@@ -311,6 +313,7 @@ def install_archive(
     version: str | None = None,
     local: str | None = None,
     quiet: bool = False,
+    log: Path | None = None,
 ) -> str:
     """Install GitHub's archive of a release of ``repo`` into this venv, and record it.
 
@@ -318,7 +321,8 @@ def install_archive(
     is the one the files say, which must be ``version`` when that is given. ``local`` makes it
     a local build instead, packed from that commit of a clone or from a working tree on it.
     The files then become the user install's own copy, in place of the one before, and keep
-    the install script for --uninstall. Returns the version.
+    the install script for --uninstall. pip's output goes to the terminal, or nowhere with
+    ``quiet``, or to the end of ``log``. Returns the version.
     """
     _require_venv()
     if local is not None and not _SHA.fullmatch(local):
@@ -330,7 +334,7 @@ def install_archive(
             raise UpdateError(f"The archive of {APP_NAME} {version} holds {found} instead.")
         build = Path(temp) / "build"
         shutil.copytree(files, build)
-        _pip_install(build, quiet=quiet)
+        _pip_install(build, quiet=quiet, log=log)
         _replace(install_source(), files)
     installed = Installation(
         Method.USER_INSTALL, installed=commit, repo=repo, version=found, local=local is not None
@@ -406,7 +410,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     ``install-archive ARCHIVE REPO [--version VERSION] [--local COMMIT]``.
 
     Every release must take this command as it is: the newest install script hands the
-    archive of any release, even an older one, to that release's own updater.
+    archive of any release, even an older one, to that release's own updater. With
+    ``MEDIA_TAGGER_INSTALL_LOG`` set, as the script sets it, pip's full output and what
+    install-archive says go to the end of that file, and the terminal gets only what the user
+    must see: the libraries added or missing, and what went wrong.
     """
     parser = argparse.ArgumentParser(
         prog="python -m media_tagger.update",
@@ -441,20 +448,50 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1
         print(f"Installed {APP_NAME} {version}")
         return 0
+    return _install_archive_step(args)
+
+
+def _install_archive_step(args: argparse.Namespace) -> int:
+    log = _install_log()
     try:
-        version = install_archive(args.archive, args.repo, version=args.version, local=args.local)
+        version = install_archive(
+            args.archive, args.repo, version=args.version, local=args.local, log=log
+        )
     except UpdateError as error:
-        print(f"{APP_ID}: {error}", file=sys.stderr)
+        _say(f"{APP_ID}: {error}", log, error=True)
         return 1
     if args.local is None:
-        print(f"Installed {APP_NAME} {version} from {args.repo}")
+        installed = f"Installed {APP_NAME} {version} from {args.repo}"
     else:
-        print(f"Installed a local build of {APP_NAME} {version}")
-    if note := add_xcb_cursor():
-        print(note)
-    if missing := missing_libraries():
-        print(missing)
+        installed = f"Installed a local build of {APP_NAME} {version}"
+    if log is None:
+        print(installed)
+    else:
+        _note(log, installed)
+    for line in (add_xcb_cursor(), missing_libraries()):
+        if line:
+            _say(line, log)
     return 0
+
+
+def _install_log() -> Path | None:
+    named = os.environ.get(INSTALL_LOG, "")
+    return Path(named) if named else None
+
+
+def _say(text: str, log: Path | None, *, error: bool = False) -> None:
+    """Print ``text``, on stderr for an ``error``, and add it to ``log`` if there is one."""
+    print(text, file=sys.stderr if error else sys.stdout)
+    if log is not None:
+        _note(log, text)
+
+
+def _note(log: Path, text: str) -> None:
+    try:
+        with log.open("a", encoding="utf-8") as output:
+            output.write(text + "\n")
+    except OSError as error:
+        print(f"{APP_ID}: couldn't add to {log}: {error}", file=sys.stderr)
 
 
 def _clone_of(installation: Installation) -> Path:
@@ -708,18 +745,20 @@ def _run_git(
         raise UpdateError(f"git {args[0]} gave no answer in {timeout:.0f} seconds.") from error
 
 
-def _pip_install(source: Path, *, quiet: bool) -> None:
-    command = [
-        sys.executable,
-        "-m",
-        "pip",
-        "install",
-        "--disable-pip-version-check",
-        "--no-input",
-        _QT_REQUIREMENT,
-        str(source),
-    ]
+def _pip_install(source: Path, *, quiet: bool, log: Path | None = None) -> None:
+    """Install ``source`` into this venv with pip, below Qt 6.12.
+
+    pip's output goes to the terminal; with ``quiet``, into the error message alone; with
+    ``log``, verbose, to the end of that file, and the error message takes its last lines.
+    """
+    command = [sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "--no-input"]
+    if log is not None:
+        command.append("--verbose")
+    command += [_QT_REQUIREMENT, str(source)]
     env = {name: value for name, value in os.environ.items() if name != "PYTHONPATH"}
+    if log is not None:
+        _pip_into(log, command, env)
+        return
     if not quiet:
         # pip writes past Python's buffers, so what was printed before must go out first.
         sys.stdout.flush()
@@ -739,6 +778,28 @@ def _pip_install(source: Path, *, quiet: bool) -> None:
     if result.returncode != 0:
         reason = _tail(result.stdout) if quiet else "its output above says why."
         raise UpdateError(f"pip couldn't install {APP_NAME}: {reason}")
+
+
+def _pip_into(log: Path, command: list[str], env: dict[str, str]) -> None:
+    """Run pip's ``command`` with its output at the end of ``log``, as it goes, so that a pip
+    stopped halfway leaves what it said; if it fails, say why with its last lines there."""
+    try:
+        with log.open("ab") as output:
+            start = output.tell()
+            try:
+                result = subprocess.run(
+                    command, env=env, stdout=output, stderr=subprocess.STDOUT, check=False
+                )
+            except OSError as error:
+                raise UpdateError(f"Couldn't run pip: {error}") from error
+        if result.returncode == 0:
+            return
+        with log.open("rb") as written:
+            written.seek(start)
+            said = written.read().decode("utf-8", "replace")
+    except OSError as error:
+        raise UpdateError(f"Couldn't write pip's output to {log}: {error}") from error
+    raise UpdateError(f"pip couldn't install {APP_NAME}: {_tail(said)}")
 
 
 def _last_line(output: str) -> str:

@@ -295,7 +295,7 @@ def test_a_failed_pip_install_keeps_what_was_installed(
     venv: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def refuse(source: Path, *, quiet: bool) -> None:
+    def refuse(source: Path, *, quiet: bool, log: Path | None = None) -> None:
         raise UpdateError("pip refused")
 
     monkeypatch.setattr(update, "_pip_install", refuse)
@@ -395,6 +395,106 @@ def test_a_failed_pip_install_says_why_and_records_nothing(
     assert "Collecting PySide6" in str(caught.value)
     assert update.read_record(venv) is None
     assert not update.install_source().exists()
+
+
+def test_with_a_log_pip_says_all_there_and_nothing_on_the_terminal(
+    github: FakeGitHub,
+    tmp_path: Path,
+    venv: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """scripts/install.sh names the log, and has written to it already."""
+    archive = github.save_archive(github.release("0.1.0", FIRST), tmp_path / "first.zip")
+    python = _fake_python(tmp_path / "python", 'echo "pip says this: $*"')
+    monkeypatch.setattr(sys, "executable", str(python))
+    log = tmp_path / "install.log"
+    log.write_text("what the script wrote\n")
+    monkeypatch.setenv(update.INSTALL_LOG, str(log))
+    assert update.main(["install-archive", str(archive), github.repo]) == 0
+    assert capsys.readouterr() == ("", "")
+    first, pip_said, *rest = log.read_text().splitlines()
+    assert first == "what the script wrote"
+    verbose = "-m pip install --disable-pip-version-check --no-input --verbose PySide6<6.12 "
+    assert pip_said.startswith(f"pip says this: {verbose}"), pip_said
+    assert rest == [f"Installed Media Tagger 0.1.0 from {github.repo}"]
+    assert update.read_record(venv) is not None
+
+
+def test_a_failed_pip_says_why_from_its_own_lines_in_the_log(
+    github: FakeGitHub,
+    tmp_path: Path,
+    venv: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    archive = github.save_archive(github.release("0.1.0", FIRST), tmp_path / "first.zip")
+    python = _fake_python(
+        tmp_path / "python",
+        "echo 'Collecting PySide6'\necho 'ERROR: No matching distribution found' >&2\nexit 1",
+    )
+    monkeypatch.setattr(sys, "executable", str(python))
+    log = tmp_path / "install.log"
+    log.write_text("ERROR: what the script wrote\n")
+    monkeypatch.setenv(update.INSTALL_LOG, str(log))
+    assert update.main(["install-archive", str(archive), github.repo]) == 1
+    error = (
+        "media-tagger: pip couldn't install Media Tagger: Collecting PySide6\n"
+        "ERROR: No matching distribution found\n"
+    )
+    assert capsys.readouterr() == ("", error)
+    assert log.read_text() == (
+        "ERROR: what the script wrote\nCollecting PySide6\nERROR: No matching distribution found\n"
+        + error
+    )
+    assert update.read_record(venv) is None
+
+
+def test_a_log_that_cant_be_written_says_so(
+    github: FakeGitHub,
+    tmp_path: Path,
+    venv: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    archive = github.save_archive(github.release("0.1.0", FIRST), tmp_path / "first.zip")
+    monkeypatch.setattr(sys, "executable", str(_fake_python(tmp_path / "python", "exit 0")))
+    log = tmp_path / "gone" / "install.log"
+    monkeypatch.setenv(update.INSTALL_LOG, str(log))
+    assert update.main(["install-archive", str(archive), github.repo]) == 1
+    said = capsys.readouterr().err
+    assert f"media-tagger: Couldn't write pip's output to {log}: " in said
+    assert f"media-tagger: couldn't add to {log}: " in said
+    assert update.read_record(venv) is None
+
+
+def test_with_a_log_the_terminal_gets_what_the_user_must_see(
+    github: FakeGitHub,
+    tmp_path: Path,
+    venv: Path,
+    pip: list[dict[str, str]],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _qt_from_pip(venv)
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    _ldd(tools, {"libqwayland.so": ["libEGL.so.1"]})
+    monkeypatch.setenv("PATH", str(tools))
+    log = tmp_path / "install.log"
+    monkeypatch.setenv(update.INSTALL_LOG, str(log))
+    archive = github.save_archive(github.release("0.1.0", FIRST), tmp_path / "first.zip")
+    assert update.main(["install-archive", str(archive), github.repo]) == 0
+    report = [
+        "Media Tagger needs system libraries that aren't installed:",
+        "  in Wayland sessions: libEGL.so.1",
+        "Install them with your package manager.",
+    ]
+    assert capsys.readouterr().out.splitlines() == report
+    assert log.read_text().splitlines() == [
+        f"Installed Media Tagger 0.1.0 from {github.repo}",
+        *report,
+    ]
 
 
 def test_check_offers_the_newest_release_by_its_numbers(

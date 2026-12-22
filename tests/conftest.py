@@ -160,7 +160,7 @@ def pip(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, str]]:
     """Stands in for pip, keeping the files of every folder it was given to install."""
     installs: list[dict[str, str]] = []
 
-    def install(source: Path, *, quiet: bool) -> None:
+    def install(source: Path, *, quiet: bool, log: Path | None = None) -> None:
         files = (path for path in source.rglob("*") if path.is_file())
         installs.append({path.relative_to(source).as_posix(): path.read_text() for path in files})
 
