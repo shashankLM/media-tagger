@@ -337,6 +337,27 @@ def test_pip_runs_in_this_python_without_pythonpath(
     assert pythonpath == "unset"
 
 
+def test_the_user_install_stays_below_qt_6_12(
+    github: FakeGitHub, tmp_path: Path, venv: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Qt 6.12 needs libva, which Ubuntu 22.04 and 24.04 desktops don't ship."""
+    archive = github.save_archive(github.publish("first", FIRST), tmp_path / "first.zip")
+    log = tmp_path / "pip.log"
+    python = _fake_python(tmp_path / "python", f'printf "%s\\n" "$@" > {log}')
+    monkeypatch.setattr(sys, "executable", str(python))
+    update.install_archive(archive, github.repo, quiet=True)
+    *options, folder = log.read_text(encoding="utf-8").splitlines()
+    assert options == [
+        "-m",
+        "pip",
+        "install",
+        "--disable-pip-version-check",
+        "--no-input",
+        "PySide6<6.12",
+    ]
+    assert folder.endswith("/build")
+
+
 def test_what_was_printed_comes_before_the_output_of_pip(tmp_path: Path) -> None:
     python = _fake_python(tmp_path / "python", "echo 'pip says this'")
     child = (

@@ -18,6 +18,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+import venv_stand_in
 from fake_github import FakeGitHub
 
 from media_tagger import update
@@ -26,21 +27,7 @@ from media_tagger.update import Installation, Method
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "install.sh"
-
-_PIP_STAND_IN = """\
-import json, sys
-from pathlib import Path
-
-if sys.argv[1:] != ["--version"]:
-    notes = Path(sys.prefix) / "pip-installs.json"
-    installs = json.loads(notes.read_text()) if notes.exists() else []
-    installs.append((Path(sys.argv[-1]) / "pyproject.toml").read_text())
-    notes.write_text(json.dumps(installs))
-    program = Path(sys.prefix) / "bin" / "media-tagger"
-    program.write_text("#!/bin/sh\\n")
-    program.chmod(0o755)
-print("pip, standing in")
-"""
+STAND_IN = Path(venv_stand_in.__file__)
 
 
 def _run(
@@ -203,20 +190,37 @@ def github() -> Iterator[FakeGitHub]:
 
 def _venv_with_pip_stand_in() -> Path:
     """The install's venv, made already, with a pip that notes what it was to install."""
-    venv = update.install_source().parent / "venv"
-    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
-    python = venv / "bin" / "python"
-    purelib = subprocess.run(
-        [str(python), "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.strip()
-    pip = Path(purelib) / "pip"
-    pip.mkdir(parents=True)
-    (pip / "__init__.py").write_text("", encoding="utf-8")
-    (pip / "__main__.py").write_text(_PIP_STAND_IN, encoding="utf-8")
-    return venv
+    return venv_stand_in.make(update.install_source().parent / "venv")
+
+
+def _python_saying(version: tuple[int, int], path: Path) -> Path:
+    """A Python at ``path`` that says it is ``version`` to code it runs, makes venvs with the
+    pip stand-in, and runs anything else as this Python."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    claim = f"import sys; sys.version_info = {(*version, 0)!r}; exec(sys.argv[1])"
+    path.write_text(
+        "#!/bin/sh\n"
+        f'[ "$1 $2" = "-m venv" ] && exec {sys.executable} {STAND_IN} "$3"\n'
+        f'[ "$1" = -c ] && exec {sys.executable} -c {shlex.quote(claim)} "$2"\n'
+        f'exec {sys.executable} "$@"\n',
+        encoding="utf-8",
+    )
+    path.chmod(0o755)
+    return path
+
+
+def _uv_stand_in(path: Path, log: Path) -> Path:
+    """A uv at ``path`` that notes how it was run, and makes venvs with the pip stand-in."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "#!/bin/sh\n"
+        f'printf "%s %s\\n" "${{UV_PYTHON_PREFERENCE-}}" "$*" >> {log}\n'
+        'for venv in "$@"; do :; done\n'
+        f'exec {sys.executable} {STAND_IN} "$venv"\n',
+        encoding="utf-8",
+    )
+    path.chmod(0o755)
+    return path
 
 
 def _installed(version: str, commit: str, github: FakeGitHub) -> Installation:
@@ -506,3 +510,62 @@ def test_it_wants_the_repository_on_the_web(tmp_path: Path) -> None:
     assert result.returncode == 1
     assert f"{bare} isn't a web address" in result.stderr
     assert not update.install_source().parent.exists()
+
+
+@pytest.mark.parametrize(
+    ("version", "taken"),
+    [((3, 10), False), ((3, 11), True), ((3, 14), True), ((3, 15), False)],
+    ids=["3.10", "3.11", "3.14", "3.15"],
+)
+def test_the_venv_is_made_with_a_python_the_installed_qt_runs_on(
+    version: tuple[int, int], taken: bool, github: FakeGitHub, tmp_path: Path
+) -> None:
+    python = _python_saying(version, tmp_path / "bin" / "python3")
+    github.release("0.1.0", _app_files("0.1.0"))
+    result = _run(MEDIA_TAGGER_REPO=github.repo, MEDIA_TAGGER_PYTHON=str(python))
+    venv = update.install_source().parent / "venv"
+    if taken:
+        assert result.returncode == 0, result.stderr
+        assert update.read_record(venv) is not None
+    else:
+        assert result.returncode == 1
+        assert f"{python} isn't Python 3.11 to 3.14" in result.stderr
+        assert not venv.exists()
+
+
+def test_a_venv_on_a_python_the_installed_qt_doesnt_run_on_is_made_again(
+    github: FakeGitHub, tmp_path: Path
+) -> None:
+    venv = _venv_with_pip_stand_in()
+    (venv / "bin" / "python").unlink()
+    _python_saying((3, 15), venv / "bin" / "python")
+    (venv / "left-behind").touch()
+    python = _python_saying((3, 14), tmp_path / "bin" / "python3")
+    github.release("0.1.0", _app_files("0.1.0"))
+    result = _run(MEDIA_TAGGER_REPO=github.repo, MEDIA_TAGGER_PYTHON=str(python))
+    assert result.returncode == 0, result.stderr
+    assert f"Made a Python environment in {venv}" in result.stdout
+    assert not (venv / "left-behind").exists()
+    assert update.read_record(venv) is not None
+
+
+def test_uv_is_asked_for_a_python_the_installed_qt_runs_on(
+    github: FakeGitHub, tmp_path: Path, isolated_home: Path
+) -> None:
+    log = tmp_path / "uv.log"
+    _uv_stand_in(isolated_home / ".local" / "bin" / "uv", log)
+    tools = tmp_path / "bin"
+    _python_saying((3, 10), tools / "python3")
+    github.release("0.1.0", _app_files("0.1.0"))
+    result = _run(PATH=f"{tools}:{os.environ['PATH']}", MEDIA_TAGGER_REPO=github.repo)
+    assert result.returncode == 0, result.stderr
+    venv = update.install_source().parent / "venv"
+    assert log.read_text(encoding="utf-8").split() == [
+        "venv",
+        "--quiet",
+        "--seed",
+        "--python",
+        ">=3.11,<3.15",
+        str(venv),
+    ]
+    assert update.read_record(venv) is not None

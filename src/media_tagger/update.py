@@ -67,6 +67,11 @@ _JSON = "application/vnd.github+json"
 _REPAIR = "Run scripts/install.sh again to repair the install."
 _TAIL_LINES = 12
 _DEB_ARCH = {"x86_64": "amd64", "aarch64": "arm64"}
+#: The user install stays below Qt 6.12, whose libQt6Multimedia links libva itself: Ubuntu
+#: 22.04 and 24.04 desktops don't ship libva, and the app wouldn't start there. 6.11 reaches
+#: libva through Qt's stubs, so it runs without it. 6.11 takes Python up to 3.14, which is
+#: why scripts/install.sh makes the venv with a Python below 3.15.
+_QT_REQUIREMENT = "PySide6<6.12"
 
 
 class UpdateError(Exception):
@@ -629,6 +634,7 @@ def _pip_install(source: Path, *, quiet: bool) -> None:
         "install",
         "--disable-pip-version-check",
         "--no-input",
+        _QT_REQUIREMENT,
         str(source),
     ]
     env = {name: value for name, value in os.environ.items() if name != "PYTHONPATH"}

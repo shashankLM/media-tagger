@@ -297,21 +297,22 @@ download() {
     fi
 }
 
-# Succeeds when the Python in $1 is 3.11 or newer.
-recent() {
-    "$1" -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null
+# Succeeds when the Python in $1 is one the Qt the install takes runs on: 3.11 to 3.14 (see
+# _QT_REQUIREMENT in src/media_tagger/update.py).
+supported() {
+    "$1" -c 'import sys; sys.exit(not (3, 11) <= sys.version_info < (3, 15))' 2>/dev/null
 }
 
 make_venv() {
-    if recent "$venv/bin/python" && "$venv/bin/python" -m pip --version >/dev/null 2>&1; then
+    if supported "$venv/bin/python" && "$venv/bin/python" -m pip --version >/dev/null 2>&1; then
         return
     fi
     rm -rf "$venv"
     python=${MEDIA_TAGGER_PYTHON:-python3}
     if ! command -v "$python" >/dev/null 2>&1; then
         problem="there is no $python"
-    elif ! recent "$python"; then
-        problem="$python is older than Python 3.11"
+    elif ! supported "$python"; then
+        problem="$python isn't Python 3.11 to 3.14"
     elif "$python" -m venv "$venv" >/dev/null 2>&1; then
         say "Made a Python environment in $venv ($("$venv/bin/python" -V 2>&1))"
         return
@@ -320,10 +321,10 @@ make_venv() {
     fi
     rm -rf "$venv"
     [ -z "${MEDIA_TAGGER_PYTHON:-}" ] || die "$problem"
-    say "Media Tagger needs Python 3.11 or newer that can make a venv, and $problem."
+    say "Media Tagger needs Python 3.11 to 3.14 that can make a venv, and $problem."
     uv=$(find_uv || offer_uv) || die "Install uv (https://docs.astral.sh/uv/, no sudo needed) or \
-point MEDIA_TAGGER_PYTHON at Python 3.11 or newer, then run this again."
-    "$uv" venv --quiet --seed --python ">=3.11" "$venv"
+point MEDIA_TAGGER_PYTHON at Python 3.11 to 3.14, then run this again."
+    "$uv" venv --quiet --seed --python ">=3.11,<3.15" "$venv"
     say "Made a Python environment in $venv with uv"
 }
 

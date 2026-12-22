@@ -108,6 +108,11 @@ modules that must never import Qt; a new Qt-free module goes on that list.
 - `install.sh --local[=REV]` (`make install`) packs the clone it runs from with
   `git archive`: the working tree through an index of its own, or a commit. The newest
   release always counts as an update for a local build.
+- The user install stays below Qt 6.12 (`update._QT_REQUIREMENT`, handed to pip beside the
+  release): 6.12's libQt6Multimedia links libva, which Ubuntu 22.04 and 24.04 desktops don't
+  ship, so the app wouldn't start there; 6.11 reaches libva through Qt's stubs. pyproject
+  keeps `PySide6>=6.10` for conda and the .deb. 6.11 takes Python up to 3.14, so install.sh
+  makes the venv with 3.11 to 3.14: move both bounds together.
 - Updates ask GitHub's API, which allows 60 unauthenticated requests an hour: a check asks
   for `releases/latest`, a typed version for `releases/tags/vX`, one request each. Requests
   send only `media-tagger/<version>` as the User-Agent.

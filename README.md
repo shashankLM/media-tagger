@@ -46,7 +46,7 @@ environment for them in `~/.local/share/media-tagger`, the `media-tagger` comman
 `~/.local/bin`, and the app menu entry with its icon. The environment remembers which
 release it holds and where it came from, which is how Help > Update knows what to do.
 
-It needs curl or wget, and Python 3.11 or newer that can make a venv; git isn't used. Updates
+It needs curl or wget, and Python 3.11 to 3.14 that can make a venv; git isn't used. Updates
 ask GitHub's API for the newest release, which takes 60 requests an hour from each IP
 address; a check costs one. Where `python3` can't make a venv (Ubuntu keeps that in
 `python3-venv`, which needs sudo), it offers to download [uv](https://docs.astral.sh/uv/)
