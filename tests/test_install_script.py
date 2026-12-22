@@ -9,11 +9,16 @@ from __future__ import annotations
 
 import json
 import os
+import platform
+import pwd
 import re
 import shlex
 import shutil
+import signal
+import stat
 import subprocess
 import sys
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -28,6 +33,19 @@ from media_tagger.update import Installation, Method
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "install.sh"
 STAND_IN = Path(venv_stand_in.__file__)
+
+
+@pytest.fixture(autouse=True)
+def temp_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The script's TMPDIR, where it keeps its logs and works: one of the test's own."""
+    folder = tmp_path / "tmp"
+    folder.mkdir()
+    monkeypatch.setenv("TMPDIR", str(folder))
+    return folder
+
+
+def _logs(temp_folder: Path) -> list[Path]:
+    return sorted(temp_folder.glob("media-tagger-install.*"))
 
 
 def _run(
@@ -72,13 +90,14 @@ def test_unknown_options_are_refused() -> None:
 
 
 @pytest.mark.skipif(shutil.which("script") is None, reason="script(1) gives it a terminal")
-def test_saying_no_to_the_install_changes_nothing() -> None:
+def test_saying_no_to_the_install_changes_nothing(temp_folder: Path) -> None:
     # Were the answer ignored, the download would fail here rather than reach the network.
     result = _answer_no(SCRIPT, MEDIA_TAGGER_REPO="http://127.0.0.1:9/someone/media-tagger")
     assert result.returncode == 0, result.stdout
     assert "Install Media Tagger? [Y/n]" in result.stdout
     assert "Nothing was changed." in result.stdout
     assert not update.install_source().parent.exists()
+    assert _logs(temp_folder) == [], "a run that changes nothing keeps no log"
 
 
 @pytest.mark.skipif(shutil.which("script") is None, reason="script(1) gives it a terminal")
@@ -120,7 +139,9 @@ class _UserInstall:
         self.tags.write_text("{}\n", encoding="utf-8")
 
 
-def test_uninstall_takes_away_the_install_and_keeps_tags(isolated_home: Path) -> None:
+def test_uninstall_takes_away_the_install_and_keeps_tags(
+    isolated_home: Path, temp_folder: Path
+) -> None:
     installed = _UserInstall(isolated_home)
     result = _run("--uninstall")
     assert result.returncode == 0, result.stderr
@@ -129,6 +150,7 @@ def test_uninstall_takes_away_the_install_and_keeps_tags(isolated_home: Path) ->
         assert not path.exists(), path
     assert not installed.link.is_symlink()
     assert installed.tags.is_file()
+    assert _logs(temp_folder) == []
 
 
 def test_uninstall_leaves_what_another_installation_owns(isolated_home: Path) -> None:
@@ -215,6 +237,7 @@ def _uv_stand_in(path: Path, log: Path) -> Path:
     path.write_text(
         "#!/bin/sh\n"
         f'printf "%s %s\\n" "${{UV_PYTHON_PREFERENCE-}}" "$*" >> {log}\n'
+        "echo 'uv, standing in'\n"
         'for venv in "$@"; do :; done\n'
         f'exec {sys.executable} {STAND_IN} "$venv"\n',
         encoding="utf-8",
@@ -306,7 +329,7 @@ def test_a_version_named_is_installed_even_an_older_one(github: FakeGitHub) -> N
     ids=["not a version", "no such release", "no release at all"],
 )
 def test_what_cant_be_installed_changes_nothing(
-    github: FakeGitHub, setting: dict[str, str], reason: str
+    github: FakeGitHub, setting: dict[str, str], reason: str, temp_folder: Path
 ) -> None:
     if "MEDIA_TAGGER_VERSION" in setting:
         github.release("0.1.0", _app_files("0.1.0"))
@@ -314,15 +337,22 @@ def test_what_cant_be_installed_changes_nothing(
     assert result.returncode == 1
     assert re.search(reason, result.stderr), result.stderr
     assert not update.install_source().parent.exists()
+    [log] = _logs(temp_folder)
+    assert result.stderr.endswith(f"Log of this install, for what went wrong: {log}\n")
 
 
-def test_a_release_whose_files_say_another_version_isnt_installed(github: FakeGitHub) -> None:
+def test_a_release_whose_files_say_another_version_isnt_installed(
+    github: FakeGitHub, temp_folder: Path
+) -> None:
     venv = _venv_with_pip_stand_in()
     github.release("0.2.0", _app_files("0.1.9"))
     result = _run(MEDIA_TAGGER_REPO=github.repo)
     assert result.returncode == 1
-    assert "The archive of Media Tagger 0.2.0 holds 0.1.9 instead." in result.stderr
+    reason = "The archive of Media Tagger 0.2.0 holds 0.1.9 instead."
+    assert reason in result.stderr
     assert update.read_record(venv) is None
+    [log] = _logs(temp_folder)
+    assert reason in log.read_text()
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -572,6 +602,7 @@ def _astral(tools: Path, uv_log: Path, *, reachable: bool = True) -> Path:
     installer = release / "install.sh"
     installer.write_text(
         "#!/bin/sh\n"
+        'echo "uv\'s installer, standing in"\n'
         'mkdir -p "$UV_INSTALL_DIR"\n'
         f'cp {release / "uv"} "$UV_INSTALL_DIR/uv"\n'
         f'echo "UV_NO_MODIFY_PATH=$UV_NO_MODIFY_PATH" > {release / "installer.log"}\n',
@@ -689,3 +720,80 @@ def test_a_python_named_makes_the_venv_even_with_uv_at_hand(
     assert f"Made a Python environment in {update.install_source().parent / 'venv'} (" in (
         result.stdout
     )
+
+
+def test_the_terminal_gets_a_line_a_step_and_the_log_everything(
+    github: FakeGitHub, tmp_path: Path, isolated_home: Path, temp_folder: Path
+) -> None:
+    tools = _tools(tmp_path / "bin", "curl")
+    _astral(tools, tmp_path / "uv.log")
+    github.release("0.1.0", _app_files("0.1.0"))
+    result = _run(piped=True, PATH=str(tools), MEDIA_TAGGER_REPO=github.repo)
+    assert result.returncode == 0, result.stderr
+    [log] = _logs(temp_folder)
+    app_dir = update.install_source().parent
+    bin_dir = isolated_home / ".local" / "bin"
+    shown = result.stdout.splitlines()
+    assert shown == [
+        f"This installs the newest Media Tagger for {pwd.getpwuid(os.getuid()).pw_name}, "
+        "without sudo:",
+        f"  the app and a Python environment for it, in {app_dir}",
+        f"  uv, from astral.sh, for the Python it runs on, in {bin_dir}",
+        f"  the media-tagger command, in {bin_dir}",
+        "  an entry in the app menu, with its icon",
+        f"It comes from {github.web}, and updates itself from the releases there.",
+        f"Getting Media Tagger 0.1.0 from {github.web}/archive/refs/tags/v0.1.0.zip",
+        f"Made a Python environment in {app_dir / 'venv'} with uv "
+        f"(Python {platform.python_version()})",
+        "Installing Media Tagger and the Qt it runs on, which takes a few minutes the first time",
+        "",
+        "Media Tagger 0.1.0 is installed.",
+        "Start it from the app menu, or with: media-tagger",
+        f"({bin_dir} isn't on your PATH yet: log in again, or run {bin_dir / 'media-tagger'})",
+        "To update: Help > Update Media Tagger…, or media-tagger --update",
+        f"To remove: {update.install_source() / 'scripts' / 'install.sh'} --uninstall",
+        f"Log of this install: {log}",
+    ]
+    assert result.stderr == "Getting uv from astral.sh, for the Python Media Tagger runs on\n"
+    assert stat.S_IMODE(log.stat().st_mode) == 0o600, "the log is the user's alone"
+    written = log.read_text()
+    assert written.startswith("Media Tagger install, ")
+    for said in ("uv's installer, standing in", "uv, standing in", "pip, standing in"):
+        assert said in written, said
+        assert said not in result.stdout + result.stderr, said
+    assert set(shown) <= set(written.splitlines()), "the log has what the terminal showed"
+    assert [path.name for path in temp_folder.iterdir()] == [log.name], "the work folder goes"
+
+
+def test_an_install_stopped_halfway_names_its_log(
+    github: FakeGitHub, tmp_path: Path, temp_folder: Path
+) -> None:
+    tools = _tools(tmp_path / "bin")
+    started = tmp_path / "uv-started"
+    (tools / "uv").write_text(f"#!/bin/sh\ntouch {started}\nexec sleep 30\n", encoding="utf-8")
+    (tools / "uv").chmod(0o755)
+    github.release("0.1.0", _app_files("0.1.0"))
+    environment = {**os.environ, "PATH": str(tools), "MEDIA_TAGGER_REPO": github.repo}
+    script = subprocess.Popen(
+        ["sh", str(SCRIPT)],
+        env=environment,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        deadline = time.monotonic() + 30
+        while not started.exists():
+            assert time.monotonic() < deadline, "uv never started"
+            time.sleep(0.05)
+        os.killpg(script.pid, signal.SIGTERM)
+        _, said = script.communicate(timeout=30)
+    finally:
+        if script.poll() is None:
+            os.killpg(script.pid, signal.SIGKILL)
+            script.wait()
+    assert script.returncode == 143
+    [log] = _logs(temp_folder)
+    assert said.endswith(f"Log of this install, for what went wrong: {log}\n")
+    assert [path.name for path in temp_folder.iterdir()] == [log.name], "the work folder goes"

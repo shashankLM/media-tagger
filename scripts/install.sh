@@ -31,6 +31,9 @@
 # It asks before changing anything, on the terminal even when it comes through a pipe. With no
 # terminal it takes each question's default; --yes answers yes to all of them.
 #
+# The terminal gets a line a step. The full output of every tool goes to a log in
+# ${TMPDIR:-/tmp}, which stays, and is named at the end, when the run changed something or failed.
+#
 # Usage: install.sh [--yes] [--local[=REV]] [--uninstall]
 set -eu
 
@@ -50,11 +53,28 @@ link=$bin_dir/media-tagger
 program=$venv/bin/media-tagger
 entry=$data_home/applications/media-tagger.desktop
 icon=$data_home/icons/hicolor/scalable/apps/media-tagger.svg
+# Set as the install goes: its log (start_log), the folder it downloads into, and whether it has
+# begun to change the install, which keeps the log.
+log=""
+work=""
+changed=0
 
-say() { printf '%s\n' "$*"; }
+# Prints a line for the user, and adds it to the log once there is one.
+say() {
+    printf '%s\n' "$*"
+    if [ -n "$log" ]; then
+        printf '%s\n' "$*" >>"$log"
+    fi
+}
+
+# Prints the value a function gives, which the log has no use for.
+put() { printf '%s\n' "$*"; }
 
 die() {
     printf 'install.sh: %s\n' "$*" >&2
+    if [ -n "$log" ]; then
+        printf 'install.sh: %s\n' "$*" >>"$log"
+    fi
     exit 1
 }
 
@@ -68,6 +88,7 @@ usage() {
 }
 
 main() {
+    command_line="$0${*:+ $*}"
     action=install_app
     assume_yes=0
     local=0
@@ -120,8 +141,65 @@ nothing_changed() {
     exit 0
 }
 
+# Starts the log of this run in ${TMPDIR:-/tmp}: what the system is, then the full output of
+# every tool, of which the terminal gets a line a step. finish keeps it when the run changed
+# something or failed, and names it then.
+start_log() {
+    log=$(mktemp "${TMPDIR:-/tmp}/media-tagger-install.XXXXXX") ||
+        die "couldn't make a log file in ${TMPDIR:-/tmp}, where pip builds too"
+    trap finish EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    {
+        put "Media Tagger install, $(date '+%Y-%m-%d %H:%M:%S %z')"
+        put "Command: $command_line"
+        put "System: $(uname -srm)"
+        if [ -r /etc/os-release ]; then
+            put "Distribution: $(. /etc/os-release && put "${PRETTY_NAME:-${NAME:-unknown}}")"
+        fi
+        put "C library: $(ldd --version 2>&1 | head -n 1)"
+        put "Session: ${XDG_SESSION_TYPE:-unknown}, DISPLAY=${DISPLAY:-}," \
+            "WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-}"
+        put "Downloads with: $(command -v curl || command -v wget || put 'neither curl nor wget')"
+        put "Installs in: $app_dir, with the command in $bin_dir"
+        if [ -f "$record" ]; then
+            put "Its record: $(tr -d '\n' <"$record")"
+        else
+            put "Its record: none"
+        fi
+    } >>"$log" 2>&1
+}
+
+# Runs as the script ends: takes the work folder away, and keeps the log only when the run
+# changed something or failed, naming it then.
+finish() {
+    status=$?
+    if [ -n "$work" ]; then
+        rm -rf -- "$work"
+    fi
+    if [ "$status" != 0 ]; then
+        printf 'Log of this install, for what went wrong: %s\n' "$log" >&2
+    elif [ "$changed" = 1 ]; then
+        say "Log of this install: $log"
+    else
+        rm -f -- "$log"
+    fi
+}
+
+# Runs $@ with its output at the end of the log, after the command itself.
+logged() {
+    put "\$ $*" >>"$log"
+    "$@" >>"$log" 2>&1
+}
+
+# The last line in the log, such as a tool's reason for failing.
+last_said() {
+    tail -n 1 "$log"
+}
+
 install_app() {
     [ "$(id -u)" != 0 ] || die "run this as yourself, not as root: it installs for whoever runs it"
+    start_log
     if [ "$local" = 1 ]; then
         clone=$(here_clone) ||
             die "--local installs the clone this script is in, and it doesn't run from one"
@@ -130,7 +208,7 @@ install_app() {
         die "Media Tagger downloads with curl or wget, and neither is installed. Install one \
 of them, then run this again."
     fi
-    given=${MEDIA_TAGGER_REPO:-$(here_remote || recorded repo || say "$DEFAULT_REPO")}
+    given=${MEDIA_TAGGER_REPO:-$(here_remote || recorded repo || put "$DEFAULT_REPO")}
     repo=$(web_address "$given") || die "Media Tagger downloads from GitHub, and $given isn't a \
 web address. Set MEDIA_TAGGER_REPO to the repository's address on GitHub."
     web=${repo%.git}
@@ -164,6 +242,7 @@ and the releases at $web can replace it."
         say "$origin"
         ask "Install Media Tagger?" y || nothing_changed
     fi
+    changed=1
     if [ "$local" = 1 ]; then
         pack_local
         set -- --local "$commit"
@@ -177,7 +256,10 @@ and the releases at $web can replace it."
     make_venv
     install_files "$@"
     link_command
-    "$program" --install-desktop
+    logged "$program" --install-desktop ||
+        die "couldn't add Media Tagger to the app menu: $(last_said)"
+    logged "$venv/bin/python" -m pip list --disable-pip-version-check ||
+        put "pip couldn't list the packages" >>"$log"
     report
 }
 
@@ -190,7 +272,7 @@ here_clone() {
     esac
     here=$(CDPATH='' cd -- "$(dirname -- "$0")/.." 2>/dev/null && pwd -P) || return 1
     [ -f "$here/src/media_tagger/__init__.py" ] && [ -e "$here/.git" ] || return 1
-    say "$here"
+    put "$here"
 }
 
 # The repository the clone this script runs from came from, if it runs from one and that is
@@ -214,7 +296,7 @@ web_address() {
     case ${rest%%/*} in
     *@*) address=${address%%://*}://${rest#*@} ;;
     esac
-    say "$address"
+    put "$address"
 }
 
 # Prints the value of $1 in the install's record, if the install has one.
@@ -227,9 +309,9 @@ recorded() {
 installed_version() {
     number=$(recorded version) || return 1
     if [ "$(recorded local)" = True ]; then
-        say "$number (local build)"
+        put "$number (local build)"
     else
-        say "$number"
+        put "$number"
     fi
 }
 
@@ -237,18 +319,20 @@ installed_version() {
 release_version() {
     number=${1#v}
     printf '%s\n' "$number" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' || return 1
-    say "$number"
+    put "$number"
 }
 
 # Prints the version of the newest release: GitHub sends releases/latest on to its page, or
 # to the list of releases when there is none, through a redirect more for a renamed repository.
 newest_version() {
     if command -v curl >/dev/null 2>&1; then
-        page=$(curl -fsSL -o /dev/null -w '%{url_effective}' "$web/releases/latest") || return 1
+        page=$(curl -fsSL -o /dev/null -w '%{url_effective}' "$web/releases/latest" 2>>"$log") ||
+            return 1
     else
-        page=$(wget -S -O /dev/null "$web/releases/latest" 2>&1 |
+        page=$(wget -S -O /dev/null "$web/releases/latest" 2>&1 | tee -a "$log" |
             sed -n 's/^  *[Ll]ocation: *//p' | tr -d '\r' | tail -n 1)
     fi
+    put "$web/releases/latest leads to ${page:-nothing}" >>"$log"
     release_version "${page##*/}"
 }
 
@@ -257,8 +341,7 @@ fetch_release() {
     archive=$web/archive/refs/tags/v$version.zip
     say "Getting Media Tagger $version from $archive"
     work=$(mktemp -d)
-    trap 'rm -rf -- "$work"' EXIT
-    download "$archive" "$work/source.zip" || die "couldn't download $archive"
+    download "$archive" "$work/source.zip" || die "couldn't download $archive: $(last_said)"
 }
 
 # Packs the clone's files into $work/source.zip as GitHub packs a release: the commit $rev
@@ -266,26 +349,29 @@ fetch_release() {
 # doesn't ignore. Sets $commit to the commit they come from.
 pack_local() {
     work=$(mktemp -d)
-    trap 'rm -rf -- "$work"' EXIT
     commit=$(git -C "$clone" rev-parse --verify --quiet "${rev:-HEAD}^{commit}") ||
         die "$clone has no commit ${rev:-yet}"
     if [ -n "$rev" ]; then
         tree=$commit
     else
         # In an index of its own, so that git's index and the working tree stay as they are.
-        GIT_INDEX_FILE=$work/index git -C "$clone" read-tree "$commit"
-        GIT_INDEX_FILE=$work/index git -C "$clone" add --all
+        logged env GIT_INDEX_FILE="$work/index" git -C "$clone" read-tree "$commit" ||
+            die "git couldn't read $commit: $(last_said)"
+        logged env GIT_INDEX_FILE="$work/index" git -C "$clone" add --all ||
+            die "git couldn't take the files of $clone: $(last_said)"
         tree=$(GIT_INDEX_FILE=$work/index git -C "$clone" write-tree)
     fi
     archive="the local build of $clone"
     say "Packing $clone${rev:+ at $rev}"
-    git -C "$clone" archive --format=zip --prefix=media-tagger-local/ -o "$work/source.zip" "$tree"
+    logged git -C "$clone" archive --format=zip --prefix=media-tagger-local/ \
+        -o "$work/source.zip" "$tree" || die "git couldn't pack $clone: $(last_said)"
 }
 
 # Hands $work/source.zip to the updater in it, which installs it into the venv and keeps its
-# files in $source_dir, in place of whatever was there; $@ goes to the updater too.
+# files in $source_dir, in place of whatever was there; $@ goes to the updater too. Releases
+# that know MEDIA_TAGGER_INSTALL_LOG send pip's output to the log; older ones show it.
 install_files() {
-    "$venv/bin/python" -I -m zipfile -e "$work/source.zip" "$work/files" ||
+    logged "$venv/bin/python" -I -m zipfile -e "$work/source.zip" "$work/files" ||
         die "$archive isn't a zip archive"
     top=""
     for folder in "$work"/files/*; do
@@ -293,16 +379,18 @@ install_files() {
             die "$archive should hold one folder, Media Tagger's files"
         top=$folder
     done
-    PYTHONPATH="$top/src" PYTHONDONTWRITEBYTECODE=1 \
+    say "Installing Media Tagger and the Qt it runs on, which takes a few minutes the first time"
+    put "\$ install-archive $work/source.zip $repo $*" >>"$log"
+    PYTHONPATH="$top/src" PYTHONDONTWRITEBYTECODE=1 MEDIA_TAGGER_INSTALL_LOG="$log" \
         "$venv/bin/python" -P -m media_tagger.update install-archive "$work/source.zip" "$repo" "$@"
 }
 
-# Downloads $1 to the file $2, with curl or else wget.
+# Downloads $1 to the file $2, with curl or else wget, saying why it can't in the log.
 download() {
     if command -v curl >/dev/null 2>&1; then
-        curl -fsSL -o "$2" "$1"
+        logged curl -fsSL -o "$2" "$1"
     else
-        wget -q -O "$2" "$1"
+        logged wget -q -O "$2" "$1"
     fi
 }
 
@@ -342,26 +430,28 @@ make_venv() {
 find_uv() {
     for uv in "$(command -v uv 2>/dev/null || true)" "$bin_dir/uv" "$HOME/.cargo/bin/uv"; do
         if [ -n "$uv" ] && [ -x "$uv" ]; then
-            say "$uv"
+            put "$uv"
             return 0
         fi
     done
     return 1
 }
 
-# Downloads uv into $bin_dir and prints its path: everything else goes to stderr.
+# Downloads uv into $bin_dir and prints its path; its installer's output goes to the log, and
+# the line for the user to stderr.
 fetch_uv() {
     if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
         return 1
     fi
     say "Getting uv from astral.sh, for the Python Media Tagger runs on" >&2
-    download https://astral.sh/uv/install.sh "$work/uv-install.sh" >&2 &&
-        env UV_INSTALL_DIR="$bin_dir" UV_NO_MODIFY_PATH=1 sh "$work/uv-install.sh" >&2 &&
-        [ -x "$bin_dir/uv" ] && say "$bin_dir/uv"
+    download https://astral.sh/uv/install.sh "$work/uv-install.sh" &&
+        logged env UV_INSTALL_DIR="$bin_dir" UV_NO_MODIFY_PATH=1 sh "$work/uv-install.sh" &&
+        [ -x "$bin_dir/uv" ] && put "$bin_dir/uv"
 }
 
 venv_with_uv() {
-    if UV_PYTHON_PREFERENCE=only-managed "$1" venv --seed --python ">=3.11,<3.15" "$venv"; then
+    if logged env UV_PYTHON_PREFERENCE=only-managed "$1" venv --seed --python ">=3.11,<3.15" \
+        "$venv"; then
         say "Made a Python environment in $venv with uv ($("$venv/bin/python" -V 2>&1))"
         return 0
     fi
@@ -375,7 +465,7 @@ venv_with_python() {
         problem="there is no $1"
     elif ! supported "$1"; then
         problem="$1 isn't Python 3.11 to 3.14"
-    elif "$1" -m venv "$venv" >/dev/null 2>&1; then
+    elif logged "$1" -m venv "$venv"; then
         say "Made a Python environment in $venv ($("$venv/bin/python" -V 2>&1))"
         return 0
     else
