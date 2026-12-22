@@ -73,11 +73,18 @@ _DEB_ARCH = {"x86_64": "amd64", "aarch64": "arm64"}
 #: libva through Qt's stubs, so it runs without it. 6.11 takes Python up to 3.14, which is
 #: why scripts/install.sh makes the venv with a Python below 3.15.
 _QT_REQUIREMENT = "PySide6<6.12"
+_X11_PLUGIN = "plugins/platforms/libqxcb.so"
+#: Qt's X11 plugin links libxcb-cursor, which Ubuntu desktops leave out. The user install puts
+#: the library of the system's own package, which apt-get downloads without root, in Qt's lib
+#: folder, where Qt looks before the system's. Each install fetches it again, to keep up with
+#: the system's updates, until the system has the package: apt keeps that one up to date, and
+#: the copy goes, or Qt would go on using it.
+_XCB_CURSOR = "libxcb-cursor.so.0"
 #: What needs the system libraries that each group of Qt files from pip links, the files given
 #: under the venv's PySide6/Qt. A library missing for several is named for the first only.
 _QT_NEEDS = (
     ("to start", ("lib/libQt6Widgets.so.6",)),
-    ("in X11 sessions", ("plugins/platforms/libqxcb.so",)),
+    ("in X11 sessions", (_X11_PLUGIN,)),
     ("in Wayland sessions", ("plugins/platforms/libqwayland*.so",)),
     ("for videos", ("lib/libQt6Multimedia.so.6", "plugins/multimedia/libffmpegmediaplugin.so")),
 )
@@ -332,10 +339,43 @@ def install_archive(
     return found
 
 
+def add_xcb_cursor() -> str:
+    """Put libxcb-cursor in the lib folder of the Qt pip installed in this venv, from the
+    system's own package, where Qt's X11 plugin can't find the library or a copy is there to
+    renew; take the copy away once the system has the package. Returns what to tell the user,
+    "" for nothing."""
+    qt = _qt_folder()
+    plugin = qt / _X11_PLUGIN
+    if not plugin.is_file():
+        return ""
+    copy = qt / "lib" / _XCB_CURSOR
+    package = system_libs.debian_package(_XCB_CURSOR)
+    if system_libs.installed(package):
+        try:
+            copy.unlink(missing_ok=True)
+        except OSError as error:
+            return f"Couldn't remove {APP_NAME}'s copy of {package}: {error}"
+        return ""
+    renewing = copy.exists()
+    if not renewing and _XCB_CURSOR not in system_libs.unresolved(plugin):
+        return ""
+    if not system_libs.can_fetch():
+        return ""
+    try:
+        system_libs.fetch(_XCB_CURSOR, copy.parent)
+    except system_libs.FetchError as error:
+        if renewing:
+            return f"Couldn't update {APP_NAME}'s copy of {package}, so it stays as it was: {error}"
+        return f"Couldn't get {package} for {APP_NAME}'s Qt without sudo: {error}"
+    if renewing:
+        return ""
+    return f"Added {package} to {APP_NAME}'s Qt, from apt without sudo: X11 sessions need it."
+
+
 def missing_libraries() -> str:
     """Which system libraries the Qt pip installed in this venv can't find, by what needs
     them, and how to install them; "" when none are missing, or with no ldd or Qt to check."""
-    qt = Path(sysconfig.get_path("platlib", vars={"platbase": sys.prefix})) / "PySide6" / "Qt"
+    qt = _qt_folder()
     missing: dict[str, None] = {}
     lines = []
     for needs, patterns in _QT_NEEDS:
@@ -354,6 +394,11 @@ def missing_libraries() -> str:
     command = system_libs.install_command(missing)
     how = f"To install them: {command}" if command else "Install them with your package manager."
     return "\n".join([f"{APP_NAME} needs system libraries that aren't installed:", *lines, how])
+
+
+def _qt_folder() -> Path:
+    """The folder of the Qt pip installed in this venv."""
+    return Path(sysconfig.get_path("platlib", vars={"platbase": sys.prefix})) / "PySide6" / "Qt"
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -405,6 +450,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"Installed {APP_NAME} {version} from {args.repo}")
     else:
         print(f"Installed a local build of {APP_NAME} {version}")
+    if note := add_xcb_cursor():
+        print(note)
     if missing := missing_libraries():
         print(missing)
     return 0

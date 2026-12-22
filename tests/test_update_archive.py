@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import shutil
 import stat
 import subprocess
 import sys
@@ -600,10 +601,15 @@ QT_FILES = (
 )
 
 
+def _qt(venv: Path) -> Path:
+    """The folder of the Qt pip installs in ``venv``."""
+    python = f"python{sys.version_info.major}.{sys.version_info.minor}"
+    return venv / "lib" / python / "site-packages" / "PySide6" / "Qt"
+
+
 def _qt_from_pip(venv: Path) -> None:
     """The files of PySide6's wheels whose system libraries the install looks for."""
-    python = f"python{sys.version_info.major}.{sys.version_info.minor}"
-    qt = venv / "lib" / python / "site-packages" / "PySide6" / "Qt"
+    qt = _qt(venv)
     for name in QT_FILES:
         (qt / name).parent.mkdir(parents=True, exist_ok=True)
         (qt / name).touch()
@@ -672,6 +678,182 @@ def test_with_every_library_found_there_is_nothing_to_add(
     assert update.missing_libraries() == ""
     files = {Path(line).name for line in asked.read_text().splitlines()}
     assert files == {Path(name).name for name in QT_FILES}
+
+
+XCB_CURSOR_ADDED = (
+    "Added libxcb-cursor0 to Media Tagger's Qt, from apt without sudo: X11 sessions need it."
+)
+UNREACHABLE = (
+    "E: Failed to fetch http://archive.ubuntu.com/ubuntu/pool/universe/libx/libxcb-cursor/"
+    "libxcb-cursor0_0.1.4-1_amd64.deb  Temporary failure resolving 'archive.ubuntu.com'"
+)
+
+
+def _script(folder: Path, name: str, body: str) -> None:
+    (folder / name).write_text(f"#!/bin/sh\n{body}")
+    (folder / name).chmod(0o755)
+
+
+def _debian(folder: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Debian's tools, as stand-ins in ``folder``, which becomes PATH, that do as files there
+    say: dpkg-query has libxcb-cursor0 installed with "installed"; apt-get downloads it as a
+    package of "library", or can't reach the archive with "unreachable"; dpkg-deb unpacks the
+    library as Debian packs it; and ldd finds libxcb-cursor.so.0 for Qt's X11 plugin in Qt's
+    lib folder, which Qt looks in first, else on the system with "on-system". Returns the log
+    of apt-get's runs."""
+    folder.mkdir()
+    for command in ("cp", "dirname", "ln", "mkdir"):
+        real = shutil.which(command)
+        assert real is not None, command
+        (folder / command).symlink_to(real)
+    (folder / "library").write_text("the library")
+    log = folder / "apt.log"
+    _script(folder, "dpkg-query", f"[ -e {folder}/installed ] || exit 1\nprintf 'ii '\n")
+    _script(
+        folder,
+        "apt-get",
+        f'echo "$*" >> {log}\n'
+        f'[ -e {folder}/unreachable ] && {{ echo "{UNREACHABLE}" >&2; exit 100; }}\n'
+        f"cp {folder}/library libxcb-cursor0_0.1.4-1_amd64.deb\n",
+    )
+    _script(
+        folder,
+        "dpkg-deb",
+        '[ "$1" = --extract ] || exit 2\n'
+        'lib="$3/usr/lib/x86_64-linux-gnu"\n'
+        'mkdir -p "$lib" && cp "$2" "$lib/libxcb-cursor.so.0.0.0" &&\n'
+        '    ln -s libxcb-cursor.so.0.0.0 "$lib/libxcb-cursor.so.0"\n',
+    )
+    _script(
+        folder,
+        "ldd",
+        'printf "\\tlibc.so.6 => /lib/x86_64-linux-gnu/libc.so.6 (0x00007f1c2a000000)\\n"\n'
+        'case "$1" in */libqxcb.so)\n'
+        '    copy="$(dirname "$1")/../../lib/libxcb-cursor.so.0"\n'
+        '    if [ -e "$copy" ]; then printf "\\tlibxcb-cursor.so.0 => %s\\n" "$copy"\n'
+        f"    elif [ -e {folder}/on-system ]; then\n"
+        '        printf "\\tlibxcb-cursor.so.0 => /lib/x86_64-linux-gnu/libxcb-cursor.so.0\\n"\n'
+        '    else printf "\\tlibxcb-cursor.so.0 => not found\\n"; fi ;;\n'
+        "esac\n",
+    )
+    monkeypatch.setenv("PATH", str(folder))
+    return log
+
+
+def _ran(log: Path) -> list[str]:
+    return log.read_text().splitlines() if log.exists() else []
+
+
+def test_the_install_adds_xcb_cursor_to_its_qt_where_x11_needs_it(
+    github: FakeGitHub,
+    tmp_path: Path,
+    venv: Path,
+    pip: list[dict[str, str]],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _qt_from_pip(venv)
+    apt = _debian(tmp_path / "debian", monkeypatch)
+    archive = github.save_archive(github.release("0.1.0", FIRST), tmp_path / "first.zip")
+    assert update.main(["install-archive", str(archive), github.repo]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        f"Installed Media Tagger 0.1.0 from {github.repo}",
+        XCB_CURSOR_ADDED,
+    ]
+    assert (_qt(venv) / "lib" / "libxcb-cursor.so.0").read_text() == "the library"
+    assert _ran(apt) == ["download libxcb-cursor0"]
+
+
+def test_the_copy_is_renewed_until_the_system_has_the_package(
+    venv: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _qt_from_pip(venv)
+    debian = tmp_path / "debian"
+    apt = _debian(debian, monkeypatch)
+    copy = _qt(venv) / "lib" / "libxcb-cursor.so.0"
+    copy.write_text("an older copy")
+    assert update.add_xcb_cursor() == ""
+    assert copy.read_text() == "the library"
+    assert _ran(apt) == ["download libxcb-cursor0"]
+    (debian / "installed").touch()
+    (debian / "on-system").touch()
+    assert update.add_xcb_cursor() == ""
+    assert not copy.exists()
+    assert _ran(apt) == ["download libxcb-cursor0"], "the system's own needs no download"
+    assert update.missing_libraries() == ""
+
+
+def test_when_apt_cant_get_it_the_install_says_why_and_what_to_install(
+    github: FakeGitHub,
+    tmp_path: Path,
+    venv: Path,
+    pip: list[dict[str, str]],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _qt_from_pip(venv)
+    debian = tmp_path / "debian"
+    _debian(debian, monkeypatch)
+    (debian / "unreachable").touch()
+    archive = github.save_archive(github.release("0.1.0", FIRST), tmp_path / "first.zip")
+    assert update.main(["install-archive", str(archive), github.repo]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        f"Installed Media Tagger 0.1.0 from {github.repo}",
+        f"Couldn't get libxcb-cursor0 for Media Tagger's Qt without sudo: apt-get failed: "
+        f"{UNREACHABLE}",
+        "Media Tagger needs system libraries that aren't installed:",
+        "  in X11 sessions: libxcb-cursor.so.0",
+        "To install them: sudo apt install libxcb-cursor0",
+    ]
+    assert not (_qt(venv) / "lib" / "libxcb-cursor.so.0").exists()
+
+
+def test_a_copy_apt_cant_renew_stays_as_it_was(
+    venv: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _qt_from_pip(venv)
+    debian = tmp_path / "debian"
+    _debian(debian, monkeypatch)
+    (debian / "unreachable").touch()
+    copy = _qt(venv) / "lib" / "libxcb-cursor.so.0"
+    copy.write_text("an older copy")
+    assert update.add_xcb_cursor() == (
+        "Couldn't update Media Tagger's copy of libxcb-cursor0, so it stays as it was: "
+        f"apt-get failed: {UNREACHABLE}"
+    )
+    assert copy.read_text() == "an older copy"
+    assert update.missing_libraries() == ""
+
+
+def test_a_copy_that_cant_be_removed_says_so(
+    venv: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _qt_from_pip(venv)
+    debian = tmp_path / "debian"
+    _debian(debian, monkeypatch)
+    (debian / "installed").touch()
+    copy = _qt(venv) / "lib" / "libxcb-cursor.so.0"
+    copy.mkdir()
+    note = update.add_xcb_cursor()
+    assert note.startswith("Couldn't remove Media Tagger's copy of libxcb-cursor0: "), note
+    assert copy.is_dir()
+
+
+@pytest.mark.parametrize("system", ["without Qt", "without dpkg-deb", "with the library already"])
+def test_nothing_is_fetched_where_qt_doesnt_need_it_or_apt_cant_get_it(
+    system: str, venv: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    debian = tmp_path / "debian"
+    apt = _debian(debian, monkeypatch)
+    if system != "without Qt":
+        _qt_from_pip(venv)
+    if system == "without dpkg-deb":
+        (debian / "dpkg-deb").unlink()
+    if system == "with the library already":
+        (debian / "on-system").touch()
+    assert update.add_xcb_cursor() == ""
+    assert _ran(apt) == []
+    assert not (_qt(venv) / "lib" / "libxcb-cursor.so.0").exists()
 
 
 def test_a_local_build_is_recorded_so_and_the_newest_release_replaces_it(
@@ -788,4 +970,23 @@ def test_the_update_option_names_the_system_libraries_qt_cant_find(
         "To install them: sudo apt install libxcb-cursor0"
         if apt
         else "Install them with your package manager.",
+    ]
+
+
+@pytest.mark.usefixtures("in_site_packages")
+def test_the_update_option_adds_xcb_cursor_where_x11_needs_it(
+    github: FakeGitHub,
+    installed: Installation,
+    venv: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _qt_from_pip(venv)
+    _debian(tmp_path / "debian", monkeypatch)
+    github.release("0.2.0", SECOND)
+    assert app.main(["--update"]) == 0
+    assert capsys.readouterr().out.splitlines()[-2:] == [
+        "Updated. Restart Media Tagger to use the new version.",
+        XCB_CURSOR_ADDED,
     ]
