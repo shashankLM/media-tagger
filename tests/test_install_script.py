@@ -858,6 +858,28 @@ def test_the_uv_the_install_downloaded_goes_with_it(
         assert not path.exists(), path
 
 
+def test_uninstall_takes_away_the_uv_a_failed_install_downloaded(
+    github: FakeGitHub, tmp_path: Path, isolated_home: Path
+) -> None:
+    """Such an install leaves nothing of Media Tagger's but its note that it downloaded uv."""
+    tools = _tools(tmp_path / "bin", "curl", python=(3, 10))
+    release = _astral(tools, tmp_path / "uv.log")
+    (release / "uv").write_text(
+        "#!/bin/sh\necho 'error: Failed to download Python' >&2\nexit 2\n", encoding="utf-8"
+    )
+    github.release("0.1.0", _app_files("0.1.0"))
+    failed = _run(PATH=str(tools), MEDIA_TAGGER_REPO=github.repo)
+    assert failed.returncode == 1
+    installed = _Places(isolated_home)
+    assert installed.downloaded_uv.is_file() and not installed.venv.exists()
+    result = _run("--uninstall", PATH=str(tools))
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "Removed Media Tagger and uv. Settings and tags are kept.\n"
+    receipt = _uv_receipt()
+    for path in (installed.bin / "uv", installed.bin / "uvx", receipt.parent, installed.app_dir):
+        assert not path.exists(), path
+
+
 UV_PYTHON = "cpython-3.14.11-linux-x86_64-gnu"
 
 
