@@ -68,8 +68,8 @@ from media_tagger.core.tagset import MAX_HOTKEYS, TagSet, TagSetError, hotkey_fo
 from media_tagger.core.workspace import Change, Workspace, tag_root
 from media_tagger.media.images import ImageLoader
 from media_tagger.media.jobs import JobFailed, JobQueue
+from media_tagger.media.playback import make_player
 from media_tagger.media.thumbnails import ThumbnailCache
-from media_tagger.media.video import VideoPlayer
 from media_tagger.theme import icons
 from media_tagger.theme.manager import ThemeManager
 from media_tagger.theme.palettes import FAMILIES
@@ -205,7 +205,7 @@ class MainWindow(QMainWindow):
 
         self._thumbnails = ThumbnailCache(self)
         self._images = ImageLoader(self)
-        self._player = VideoPlayer(self)
+        self._player = make_player(self)
         self._opener = JobQueue(_open_workspace, self._opened, threads=1, parent=self)
 
         self.commands = Actions(self, settings.shortcut_overrides())

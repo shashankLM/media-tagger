@@ -573,6 +573,17 @@ def test_right_arrow_on_a_video_steps_one_frame(
     assert window.current is not None and window.current.rel == "zz-clip.mp4"
 
 
+def test_without_libva_the_window_opens_and_a_video_says_it_cant_be_shown(
+    qtbot: QtBot, theme: ThemeManager, weather: TagSet, photos: Path, without_libva: None
+) -> None:
+    (photos / "zz-clip.mp4").write_bytes(b"")
+    window = _window(qtbot, theme)
+    _open(qtbot, window, photos / "zz-clip.mp4")
+    qtbot.waitUntil(lambda: window.canvas.message == "Can't show this file")
+    window.go_by(-1)
+    qtbot.waitUntil(lambda: window.canvas.image is not None)
+
+
 def test_the_help_menu_adds_and_removes_the_app_menu_entry(
     window: MainWindow, monkeypatch: pytest.MonkeyPatch
 ) -> None:

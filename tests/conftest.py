@@ -9,10 +9,12 @@ directories on every call instead of once at import. ``test_isolation.py`` check
 
 from __future__ import annotations
 
+import importlib.abc
 import os
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 from clips import make_numbered_clip
@@ -73,6 +75,36 @@ def numbered_clip(tmp_path_factory: pytest.TempPathFactory) -> Path:
 def open_gop_clip(tmp_path_factory: pytest.TempPathFactory) -> Path:
     out = tmp_path_factory.mktemp("clips") / "open-gop.mp4"
     return make_numbered_clip(_ffmpeg(), out, closed_gop=False)
+
+
+@pytest.fixture(params=["apt", "no apt"])
+def apt(request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> bool:
+    """PATH with apt-get, then without it, for a test that runs both ways: True with it."""
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    if request.param == "apt":
+        (tools / "apt-get").write_text("#!/bin/sh\n")
+        (tools / "apt-get").chmod(0o755)
+    monkeypatch.setenv("PATH", str(tools))
+    return request.param == "apt"
+
+
+class _WithoutLibva(importlib.abc.MetaPathFinder):
+    def find_spec(
+        self, name: str, path: Sequence[str] | None, target: ModuleType | None = None
+    ) -> None:
+        if name == "PySide6.QtMultimedia":
+            raise ImportError(
+                "libva-drm.so.2: cannot open shared object file: No such file or directory"
+            )
+
+
+@pytest.fixture
+def without_libva(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Qt Multimedia fails to import as Qt 6.12's does where libva isn't installed."""
+    for name in ("PySide6.QtMultimedia", "media_tagger.media.video"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    monkeypatch.setattr(sys, "meta_path", [_WithoutLibva(), *sys.meta_path])
 
 
 @pytest.fixture

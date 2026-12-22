@@ -79,6 +79,8 @@ def _update() -> int:
         print(f"{APP_ID}: {error}", file=sys.stderr)
         return 1
     print(f"Updated. Restart {APP_NAME} to use the new version.")
+    if missing := update.missing_libraries():
+        print(missing)
     return 0
 
 
