@@ -45,6 +45,20 @@ def temp_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return folder
 
 
+@pytest.fixture(autouse=True)
+def without_pip_and_uv_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep out the settings for pip and uv this session may have, which reach the script."""
+    for variable in (
+        "PIP_CACHE_DIR",
+        "PIP_NO_CACHE_DIR",
+        "UV_CACHE_DIR",
+        "UV_NO_CACHE",
+        "UV_LINK_MODE",
+        "UV_PYTHON_PREFERENCE",
+    ):
+        monkeypatch.delenv(variable, raising=False)
+
+
 def _logs(temp_folder: Path) -> list[Path]:
     return sorted(temp_folder.glob("media-tagger-install.*"))
 
@@ -261,11 +275,13 @@ def _python_saying(version: tuple[int, int], path: Path) -> Path:
 
 
 def _uv_stand_in(path: Path, log: Path) -> Path:
-    """A uv at ``path`` that notes how it was run, and makes venvs with the pip stand-in."""
+    """A uv at ``path`` that notes how it was run, after the settings the script gives uv, and
+    makes venvs with the pip stand-in."""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         "#!/bin/sh\n"
-        f'printf "%s %s\\n" "${{UV_PYTHON_PREFERENCE-}}" "$*" >> {log}\n'
+        "{ env | grep -E '^UV_(PYTHON_PREFERENCE|LINK_MODE|NO_CACHE)=' | sort | tr '\\n' ' '\n"
+        f'  printf "%s\\n" "$*"; }} >> {log}\n'
         "echo 'uv, standing in'\n"
         'for venv in "$@"; do :; done\n'
         f'exec {sys.executable} {STAND_IN} "$venv"\n',
@@ -655,6 +671,20 @@ def _uv_ran(log: Path) -> list[str]:
     return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
 
 
+def _new_venv(venv: Path, *, cache_named: bool = False) -> str:
+    """How the script has uv make ``venv``, as the uv stand-in notes it."""
+    no_cache = "" if cache_named else "UV_NO_CACHE=1 "
+    return (
+        f"UV_LINK_MODE=copy {no_cache}UV_PYTHON_PREFERENCE=only-managed "
+        f"venv --seed --python >=3.11,<3.15 {venv}"
+    )
+
+
+def _pip_runs(venv: Path) -> list[dict[str, object]]:
+    """How the pip stand-in in ``venv`` was run to install: its options, and PIP_NO_CACHE_DIR."""
+    return json.loads((venv / "pip-runs.json").read_text(encoding="utf-8"))
+
+
 @pytest.mark.parametrize("where", ["PATH", ".local/bin", ".cargo/bin"])
 def test_the_uv_at_hand_makes_the_venv_on_a_python_of_its_own(
     where: str, github: FakeGitHub, tmp_path: Path, isolated_home: Path
@@ -667,10 +697,30 @@ def test_the_uv_at_hand_makes_the_venv_on_a_python_of_its_own(
     result = _run(PATH=str(tools), MEDIA_TAGGER_REPO=github.repo)
     assert result.returncode == 0, result.stderr
     venv = update.install_source().parent / "venv"
-    assert _uv_ran(log) == [f"only-managed venv --seed --python >=3.11,<3.15 {venv}"]
+    assert _uv_ran(log) == [_new_venv(venv)]
     assert "==> Making a Python environment with uv\n" in result.stdout
     assert "astral.sh" not in result.stdout + result.stderr
     assert update.read_record(venv) is not None
+
+
+@pytest.mark.parametrize("named", [False, True], ids=["no cache named", "caches named"])
+def test_pip_and_uv_keep_no_cache_unless_one_is_named(
+    named: bool, github: FakeGitHub, tmp_path: Path
+) -> None:
+    """What they download, Qt's few hundred MB among it, would stay in their caches."""
+    log = tmp_path / "uv.log"
+    tools = _tools(tmp_path / "bin")
+    _uv_stand_in(tools / "uv", log)
+    caches = {"PIP_CACHE_DIR": str(tmp_path / "pip"), "UV_CACHE_DIR": str(tmp_path / "uv")}
+    github.release("0.1.0", _app_files("0.1.0"))
+    result = _run(PATH=str(tools), MEDIA_TAGGER_REPO=github.repo, **(caches if named else {}))
+    assert result.returncode == 0, result.stderr
+    venv = update.install_source().parent / "venv"
+    assert _uv_ran(log) == [_new_venv(venv, cache_named=named)]
+    [run] = _pip_runs(venv)
+    assert run["PIP_NO_CACHE_DIR"] == (None if named else "1")
+    assert isinstance(run["options"], list)
+    assert ("--no-cache-dir" in run["options"]) == (not named)
 
 
 def test_without_uv_the_install_gets_it_from_astral(
@@ -688,7 +738,7 @@ def test_without_uv_the_install_gets_it_from_astral(
     assert "==> Downloading uv from astral.sh\n" in result.stderr
     assert (release / "installer.log").read_text(encoding="utf-8") == "UV_NO_MODIFY_PATH=1\n"
     venv = update.install_source().parent / "venv"
-    assert _uv_ran(log) == [f"only-managed venv --seed --python >=3.11,<3.15 {venv}"]
+    assert _uv_ran(log) == [_new_venv(venv)]
     assert (bin_dir / "uv").is_file()
     assert update.read_record(venv) is not None
 
@@ -860,7 +910,6 @@ NOTHING_TO_CHANGE = (
     "Media Tagger 0.1.0 is installed already, and all in order: nothing to change.\n"
 )
 PIP_CHECK_FAILED = "pyside6-addons 6.12.0 requires shiboken6, which is not installed.\n"
-NEW_VENV = "only-managed venv --seed --python >=3.11,<3.15 {venv}"
 
 
 @pytest.fixture
@@ -1029,7 +1078,7 @@ def test_a_reinstall_makes_the_python_environment_again(
         assert "Reinstall it anyway? [y/N]" in result.stdout
     assert result.returncode == 0, result.stdout + result.stderr
     assert "Media Tagger 0.1.0 is installed.\n" in result.stdout
-    assert _uv_ran(uv_notes) == [NEW_VENV.format(venv=installed.venv)]
+    assert _uv_ran(uv_notes) == [_new_venv(installed.venv)]
     assert not (installed.venv / "left-behind").exists()
     assert _pip_installs(installed.venv) == ["# 0.1.0\n"]
     assert len(_archives(github)) == downloaded + 1
@@ -1196,7 +1245,7 @@ def test_packages_out_of_order_get_a_new_python_environment(
         "==> Downloading Media Tagger 0.1.0\n==> Making a Python environment with uv\n"
         "==> Installing Media Tagger 0.1.0 and Qt, which can take a few minutes\n\n"
     )
-    assert _uv_ran(uv_notes) == [NEW_VENV.format(venv=installed.venv)]
+    assert _uv_ran(uv_notes) == [_new_venv(installed.venv)]
     assert _pip_installs(installed.venv) == ["# 0.1.0\n"]
     record = update.read_record(installed.venv)
     assert record is not None and record.version == "0.1.0"
@@ -1221,7 +1270,7 @@ def test_a_new_release_gets_a_new_python_environment_when_its_packages_are_out_o
     assert PIP_CHECK_FAILED not in result.stdout, "what is out of order is for the log"
     [log] = _logs(temp_folder)
     assert f"Its packages are out of order: pip check says {PIP_CHECK_FAILED}" in log.read_text()
-    assert _uv_ran(uv_notes) == [NEW_VENV.format(venv=installed.venv)]
+    assert _uv_ran(uv_notes) == [_new_venv(installed.venv)]
     assert _pip_installs(installed.venv) == ["# 0.2.0\n"]
     assert update.read_record(installed.venv) == _installed("0.2.0", second, github)
     assert len(_archives(github)) == downloaded + 1, "the release is downloaded once"

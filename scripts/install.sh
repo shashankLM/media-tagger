@@ -27,7 +27,8 @@
 #
 # uv makes the venv, on a Python of its own: the uv on PATH, in ~/.local/bin or ~/.cargo/bin, or
 # one it downloads from astral.sh into ~/.local/bin. python3 makes it only when uv can't be had,
-# and MEDIA_TAGGER_PYTHON names a Python to make it with instead.
+# and MEDIA_TAGGER_PYTHON names a Python to make it with instead. pip and uv keep no cache of
+# what they download, unless PIP_CACHE_DIR or UV_CACHE_DIR names one.
 #
 # --local installs the clone it runs from instead, as a local build: its working tree with the
 # changes not yet committed, or with --local=REV a commit of it. The newest release can replace
@@ -60,6 +61,16 @@ link=$bin_dir/media-tagger
 program=$venv/bin/media-tagger
 entry=$data_home/applications/media-tagger.desktop
 icon=$data_home/icons/hicolor/scalable/apps/media-tagger.svg
+
+# What pip and uv download for the install, Qt's few hundred MB among it, goes once they are
+# done, unless the user names a cache for them.
+if [ -z "${PIP_CACHE_DIR:-}" ]; then
+    export PIP_NO_CACHE_DIR=1
+fi
+if [ -z "${UV_CACHE_DIR:-}" ]; then
+    export UV_NO_CACHE=1
+fi
+
 # Set as the install goes: its log (start_log), the folder it downloads into, whether it has
 # begun to change the install, which keeps the log, and whether nothing was installed before.
 log=""
@@ -692,10 +703,12 @@ fetch_uv() {
         [ -x "$bin_dir/uv" ] && put "$bin_dir/uv"
 }
 
+# The venv gets copies of pip's files, not links into uv's cache: that one goes when uv is done,
+# unless a cache is named, and the user may empty one that is.
 venv_with_uv() {
     step "Making a Python environment with uv"
-    if logged env UV_PYTHON_PREFERENCE=only-managed "$1" venv --seed --python ">=3.11,<3.15" \
-        "$venv"; then
+    if logged env UV_PYTHON_PREFERENCE=only-managed UV_LINK_MODE=copy "$1" venv --seed \
+        --python ">=3.11,<3.15" "$venv"; then
         note "Made $venv, on $("$venv/bin/python" -V 2>&1)"
         return 0
     fi
