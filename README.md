@@ -16,7 +16,7 @@ folder and next to the media rather than with the app
 
 | Way | Start it with | Needs | How to update |
 | --- | --- | --- | --- |
-| [User install](#user-install) | `media-tagger` or the app menu | curl or wget; Python 3.11+ or uv | Help > Update Media Tagger… |
+| [User install](#user-install) | `media-tagger` or the app menu | curl or wget; glibc 2.34+, as on Ubuntu 22.04+ | Help > Update Media Tagger… |
 | [Run the checkout](#run-the-checkout) | `python main.py` | Python 3.11+ with PySide6 6.10+ | `git pull` or Help > Update |
 | [bin launcher](#bin-launcher) | `bin/media-tagger` | the same, in a conda env or `python3` | `git pull` or Help > Update |
 | [pip install](#pip-install) | `media-tagger` | Python 3.11+ | linked: as the checkout; a copy: `pip install .` again |
@@ -56,6 +56,12 @@ takes 60 requests an hour from each IP address; a check costs one. `--yes` answe
 question, and `… | MEDIA_TAGGER_VERSION=0.1.0 sh` installs that release in place of the
 newest; `MEDIA_TAGGER_PYTHON` names the Python to use and `MEDIA_TAGGER_REPO` the GitHub
 repository to install from.
+
+It runs where Qt's wheels do: Linux with glibc 2.34 or newer, such as Ubuntu 22.04 and
+24.04, Debian 12 and Fedora 35. Qt brings most of what it needs, and the install names any
+system library Qt links that isn't installed, with the command that installs it. On default
+Ubuntu desktops that's `libxcb-cursor0`, which only X11 sessions (Ubuntu on Xorg) need:
+`sudo apt install libxcb-cursor0`. A video that can't play for want of a library says which.
 
 **Update:** Help > Update Media Tagger… says whether a newer release is out, installs it
 when you say so and offers to restart into it. It never goes back by itself; Specific

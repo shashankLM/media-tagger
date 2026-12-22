@@ -56,6 +56,11 @@ modules that must never import Qt; a new Qt-free module goes on that list.
   canvas runs it once per frame size, and a size it fails on shows whole.
 - **Themes.** `ThemeManager.set_appearance` debounces; pass `immediate=True` when the
   change must show now.
+- **Video player.** The window gets its player from `media/playback.make_player`, never
+  `VideoPlayer` itself: where Qt Multimedia can't be imported (Qt 6.12 without libva), a
+  `NoVideoPlayer` stands in, so pictures still show and a video names the library to
+  install. A new `VideoPlayer` member needs one on the stand-in; `tests/test_playback.py`
+  checks that they answer alike.
 - **Settings and reset.** Every settings write goes through `Settings._set`/`_remove`.
   Help > Reset calls `discard()`, which drops unwritten values and turns writes off, then
   removes the parts in `core/reset.py`. Tags and the cache's lock folder are never among
@@ -73,6 +78,8 @@ modules that must never import Qt; a new Qt-free module goes on that list.
   the app style sheet; without that, Qt's style-sheet cache can touch freed widgets and
   crash a later test.
 - `isolated_home` (autouse) points HOME and the XDG folders at a temp dir.
+- `without_libva` makes Qt Multimedia's import fail as Qt 6.12's does without libva. `apt`
+  runs a test twice, with apt-get on PATH and without; PATH is that one folder then.
 - The install script's tests run it without a terminal, so its questions take their
   defaults. A real install downloads Qt: try one by hand in a throwaway home, as a local
   build of this checkout (`make install` does the same in your own home). Downloading a
@@ -116,6 +123,10 @@ modules that must never import Qt; a new Qt-free module goes on that list.
   ship, so the app wouldn't start there; 6.11 reaches libva through Qt's stubs. pyproject
   keeps `PySide6>=6.10` for conda and the .deb. 6.11 takes Python up to 3.14, so install.sh
   makes the venv with 3.11 to 3.14: move both bounds together.
+- After an install or `--update`, `update.missing_libraries()` runs ldd on the Qt files pip
+  installed and names the system libraries it can't find, by what needs them, with the apt
+  command (`core/system_libs.py`). Default Ubuntu desktops lack libxcb-cursor0, which only
+  X11 sessions need. PySide6's wheels need glibc 2.34: Ubuntu 22.04 and newer.
 - install.sh makes the venv with uv, on a Python of uv's own (`UV_PYTHON_PREFERENCE=
   only-managed`) that apt or conda changing theirs can't break: the uv on PATH, in
   `~/.local/bin` or `~/.cargo/bin`, or one it downloads from astral.sh, which the summary
