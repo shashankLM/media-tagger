@@ -1,6 +1,6 @@
 """Media Tagger: tag images and videos at the file level, or just view them."""
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 APP_NAME = "Media Tagger"
 APP_ID = "media-tagger"
