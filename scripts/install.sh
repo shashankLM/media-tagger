@@ -10,8 +10,13 @@
 # On Debian and Ubuntu without libxcb-cursor0, which Qt needs in X11 sessions, the venv's Qt
 # gets that library from apt, without sudo (update.add_xcb_cursor).
 #
-# Run it again to update or repair the install; Help > Update Media Tagger… and
-# `media-tagger --update` update it too. --uninstall takes it all away; settings and tags stay.
+# Run again, it looks over the install first. With the release asked for there already, it
+# repairs only what is missing or broken: the command, the menu entry, the copy of the release,
+# the Python environment and its packages, the copy of libxcb-cursor. With nothing to repair it
+# says so, and offers to reinstall it in a new Python environment; --reinstall does that in any
+# case. Another release goes in place of the one there, in the same Python environment unless
+# its packages are out of order. Help > Update Media Tagger… and `media-tagger --update` update
+# it too. --uninstall takes it all away; settings and tags stay.
 #
 # It runs from a clone (scripts/install.sh) or on its own:
 #   curl -fsSL https://github.com/shashankLM/media-tagger/releases/latest/download/install.sh | sh
@@ -29,12 +34,12 @@
 # a local build, as an update.
 #
 # It asks before changing anything, on the terminal even when it comes through a pipe. With no
-# terminal it takes each question's default; --yes answers yes to all of them.
+# terminal, and with --yes, it takes each question's default: yes, but no to a reinstall.
 #
 # The terminal gets a line a step. The full output of every tool goes to a log in
 # ${TMPDIR:-/tmp}, which stays, and is named at the end, when the run changed something or failed.
 #
-# Usage: install.sh [--yes] [--local[=REV]] [--uninstall]
+# Usage: install.sh [--yes] [--reinstall] [--local[=REV]] [--uninstall]
 set -eu
 
 DEFAULT_REPO=https://github.com/shashankLM/media-tagger.git
@@ -62,6 +67,11 @@ changed=0
 # Prints a line for the user, and adds it to the log once there is one.
 say() {
     printf '%s\n' "$*"
+    note "$*"
+}
+
+# Adds a line to the log, once there is one.
+note() {
     if [ -n "$log" ]; then
         printf '%s\n' "$*" >>"$log"
     fi
@@ -72,16 +82,16 @@ put() { printf '%s\n' "$*"; }
 
 die() {
     printf 'install.sh: %s\n' "$*" >&2
-    if [ -n "$log" ]; then
-        printf 'install.sh: %s\n' "$*" >>"$log"
-    fi
+    note "install.sh: $*"
     exit 1
 }
 
 usage() {
-    say "usage: install.sh [--yes] [--local[=REV]] [--uninstall]"
+    say "usage: install.sh [--yes] [--reinstall] [--local[=REV]] [--uninstall]"
     say "Installs Media Tagger for you, without sudo, in $app_dir."
-    say "  --yes        answer yes to every question"
+    say "Run again, it repairs or updates the install, changing only what needs it."
+    say "  --yes        don't ask: take each question's default, yes but for a reinstall"
+    say "  --reinstall  install it again in a new Python environment, even when nothing needs it"
     say "  --local      install the clone this runs from, with changes not yet committed"
     say "  --local=REV  install a commit of that clone, such as HEAD"
     say "  --uninstall  remove it; settings and tags stay"
@@ -90,13 +100,15 @@ usage() {
 main() {
     command_line="$0${*:+ $*}"
     action=install_app
-    assume_yes=0
+    take_defaults=0
+    reinstall=0
     local=0
     rev=""
     for argument in "$@"; do
         case $argument in
         --uninstall) action=uninstall_app ;;
-        -y | --yes) assume_yes=1 ;;
+        -y | --yes) take_defaults=1 ;;
+        --reinstall) reinstall=1 ;;
         --local) local=1 ;;
         --local=?*)
             local=1
@@ -116,19 +128,22 @@ main() {
 }
 
 # Asks $1 on the terminal and succeeds on yes. $2 (y or n) is the answer to an empty reply,
-# and when there is no terminal to ask on.
+# with --yes, and when there is no terminal to ask on. The log keeps question and answer.
 ask() {
-    [ "$assume_yes" = 0 ] || return 0
-    { true </dev/tty; } 2>/dev/null || {
-        [ "$2" = y ]
-        return
-    }
     case $2 in
     y) choices="[Y/n]" ;;
     *) choices="[y/N]" ;;
     esac
-    printf '%s %s ' "$1" "$choices" >/dev/tty
-    read -r answer </dev/tty || answer=""
+    if [ "$take_defaults" = 1 ]; then
+        answer="$2 (--yes)"
+    elif ! { true </dev/tty; } 2>/dev/null; then
+        answer="$2 (no terminal to ask on)"
+    else
+        printf '%s %s ' "$1" "$choices" >/dev/tty
+        read -r answer </dev/tty || answer=""
+        answer=${answer:-$2}
+    fi
+    note "$1 $choices $answer"
     case $answer in
     [yY]*) return 0 ;;
     [nN]*) return 1 ;;
@@ -188,7 +203,7 @@ finish() {
 
 # Runs $@ with its output at the end of the log, after the command itself.
 logged() {
-    put "\$ $*" >>"$log"
+    note "\$ $*"
     "$@" >>"$log" 2>&1
 }
 
@@ -228,7 +243,21 @@ and the releases at $web can replace it."
             die "MEDIA_TAGGER_VERSION=$MEDIA_TAGGER_VERSION isn't a version, such as 0.2.0"
         wanted="Media Tagger $version"
     fi
+    fresh=$reinstall
     if installed=$(installed_version); then
+        if [ "$local" = 0 ]; then
+            if [ -z "$version" ]; then
+                version=$(newest_version) || die "couldn't find the newest release at $web/releases"
+            fi
+            if same_release; then
+                look_over
+                return
+            fi
+            wanted="Media Tagger $version"
+            if ! same_repo; then
+                wanted="$wanted from $web"
+            fi
+        fi
         ask "Media Tagger $installed is installed. Install $wanted in its place?" y ||
             nothing_changed
     else
@@ -242,6 +271,140 @@ and the releases at $web can replace it."
         say "$origin"
         ask "Install Media Tagger?" y || nothing_changed
     fi
+    put_in_place
+}
+
+# Looks over the install of release $version, there already: repairs only what it lacks, or
+# with nothing to repair says so and offers to reinstall it.
+look_over() {
+    if [ "$reinstall" = 1 ]; then
+        ask "Media Tagger $version is installed already. Reinstall it, in a new Python \
+environment?" y || nothing_changed
+        put_in_place
+        return
+    fi
+    examine
+    if [ -z "$repairs" ]; then
+        say "Media Tagger $version is installed already, and all in order: nothing to change."
+        see_to_libraries
+        ask "Reinstall it anyway?" n || exit 0
+        fresh=1
+        put_in_place
+        return
+    fi
+    say "Media Tagger $version is installed, but:"
+    say "$repairs"
+    ask "Repair it?" y || nothing_changed
+    if [ "$fresh" = 1 ] || [ "$whole" = 1 ]; then
+        put_in_place
+        return
+    fi
+    changed=1
+    if [ "$relink" = 1 ]; then
+        link_command
+        say "Put the media-tagger command back in $bin_dir."
+    fi
+    if [ "$remenu" = 1 ]; then
+        add_to_menu
+        say "Put Media Tagger back in the app menu."
+    fi
+    see_to_libraries
+    report
+}
+
+# Lists in $repairs what the install of release $version lacks, a line each, and sets what
+# repairing it takes: $fresh, a new Python environment; $whole, the release installed again;
+# $relink, the command; $remenu, the menu entry. The copy of libxcb-cursor is put right in any
+# case (see_to_libraries).
+examine() {
+    repairs=""
+    whole=0
+    relink=0
+    remenu=0
+    if ! supported "$venv/bin/python"; then
+        fresh=1
+        found "its Python environment runs a Python other than 3.11 to 3.14"
+    elif ! "$venv/bin/python" -m pip --version >/dev/null 2>&1; then
+        fresh=1
+        found "its Python environment has no pip that works"
+    else
+        if problem=$(package_problem "$version"); then
+            fresh=1
+            found "$problem"
+        fi
+        if [ ! -x "$program" ]; then
+            whole=1
+            found "the media-tagger program is missing from its Python environment"
+        fi
+    fi
+    if [ ! -f "$source_dir/scripts/install.sh" ]; then
+        whole=1
+        found "its copy of the release, which --uninstall runs, is missing from $source_dir"
+    fi
+    if [ -L "$link" ]; then
+        if ! ours_linked; then
+            relink=1
+            found "the media-tagger command in $bin_dir leads to $(readlink -- "$link")"
+        fi
+    elif [ ! -e "$link" ]; then
+        relink=1
+        found "the media-tagger command is missing from $bin_dir"
+    fi
+    if [ ! -f "$entry" ]; then
+        remenu=1
+        found "its entry in the app menu is missing"
+    elif ! ours_in_menu; then
+        remenu=1
+        found "the entry in the app menu starts another Media Tagger"
+    elif [ ! -f "$icon" ]; then
+        remenu=1
+        found "its icon in the app menu is missing"
+    fi
+    if [ "$fresh" = 0 ] && change=$(libraries_change) && [ -n "$change" ]; then
+        found "$change"
+    fi
+}
+
+# Adds $1 to the list of what the install lacks.
+found() {
+    repairs="$repairs${repairs:+
+}  $1"
+}
+
+# Says what keeps the venv's packages from being release $1's, as that release's own updater
+# finds, and succeeds, when anything does. Releases from before that check can't tell, and pass.
+package_problem() {
+    note "\$ $venv/bin/python -I -m media_tagger.update check-packages $1"
+    said=$("$venv/bin/python" -I -m media_tagger.update check-packages "$1" 2>>"$log") &&
+        return 1
+    [ "$?" = 1 ] || return 1
+    if [ -z "$said" ]; then
+        said="Media Tagger's own package is missing or broken"
+    fi
+    put "$said"
+}
+
+# Says what the release's own updater would change in the venv's copy of libxcb-cursor, if
+# anything. Releases from before that check say nothing.
+libraries_change() {
+    note "\$ $venv/bin/python -I -m media_tagger.update libraries --check"
+    "$venv/bin/python" -I -m media_tagger.update libraries --check 2>>"$log"
+}
+
+# Has the release's own updater add or remove the venv's copy of libxcb-cursor as
+# libraries_change says, and name the system libraries still missing, for the terminal.
+see_to_libraries() {
+    note "\$ $venv/bin/python -I -m media_tagger.update libraries"
+    said=$("$venv/bin/python" -I -m media_tagger.update libraries 2>>"$log") || true
+    if [ -n "$said" ]; then
+        say "$said"
+    fi
+}
+
+# Installs release $version, or the local build, in place of what is there: in a new Python
+# environment with $fresh, else in the one there if it is ready, which is made again should its
+# packages then be out of order, as an earlier Qt can leave them.
+put_in_place() {
     changed=1
     if [ "$local" = 1 ]; then
         pack_local
@@ -255,12 +418,22 @@ and the releases at $web can replace it."
     fi
     make_venv
     install_files "$@"
+    if [ "$kept" = 1 ] && problem=$(package_problem "$(recorded version)"); then
+        say "Making the Python environment again, as its packages are out of order: $problem"
+        fresh=1
+        make_venv
+        install_files "$@"
+    fi
     link_command
+    add_to_menu
+    logged "$venv/bin/python" -m pip list --disable-pip-version-check ||
+        note "pip couldn't list the packages"
+    report
+}
+
+add_to_menu() {
     logged "$program" --install-desktop ||
         die "couldn't add Media Tagger to the app menu: $(last_said)"
-    logged "$venv/bin/python" -m pip list --disable-pip-version-check ||
-        put "pip couldn't list the packages" >>"$log"
-    report
 }
 
 # The clone this script runs from, if it runs from one. The install's own copy of a release
@@ -315,6 +488,17 @@ installed_version() {
     fi
 }
 
+# Whether the install is release $version from $repo already, not a local build.
+same_release() {
+    [ "$(recorded version)" = "$version" ] && [ "$(recorded local)" != True ] && same_repo
+}
+
+# Whether the install's record names the repository $repo, with or without .git.
+same_repo() {
+    installed_from=$(recorded repo) || return 1
+    [ "${installed_from%.git}" = "$web" ]
+}
+
 # Prints the version $1 names, as a version (0.2.0) or a release's tag (v0.2.0), if it is one.
 release_version() {
     number=${1#v}
@@ -332,7 +516,7 @@ newest_version() {
         page=$(wget -S -O /dev/null "$web/releases/latest" 2>&1 | tee -a "$log" |
             sed -n 's/^  *[Ll]ocation: *//p' | tr -d '\r' | tail -n 1)
     fi
-    put "$web/releases/latest leads to ${page:-nothing}" >>"$log"
+    note "$web/releases/latest leads to ${page:-nothing}"
     release_version "${page##*/}"
 }
 
@@ -380,7 +564,7 @@ install_files() {
         top=$folder
     done
     say "Installing Media Tagger and the Qt it runs on, which takes a few minutes the first time"
-    put "\$ install-archive $work/source.zip $repo $*" >>"$log"
+    note "\$ install-archive $work/source.zip $repo $*"
     PYTHONPATH="$top/src" PYTHONDONTWRITEBYTECODE=1 MEDIA_TAGGER_INSTALL_LOG="$log" \
         "$venv/bin/python" -P -m media_tagger.update install-archive "$work/source.zip" "$repo" "$@"
 }
@@ -407,13 +591,17 @@ venv_ready() {
 
 # Whether the install is going to download uv: it makes the venv, with no uv at hand.
 wants_uv() {
-    [ -z "${MEDIA_TAGGER_PYTHON:-}" ] && ! venv_ready && ! find_uv >/dev/null
+    [ -z "${MEDIA_TAGGER_PYTHON:-}" ] && { [ "$fresh" = 1 ] || ! venv_ready; } &&
+        ! find_uv >/dev/null
 }
 
 # uv makes the venv, on a Python of uv's own, which neither apt nor conda changing theirs can
-# break; python3 makes it only when uv can't be had. MEDIA_TAGGER_PYTHON names one to use.
+# break; python3 makes it only when uv can't be had. MEDIA_TAGGER_PYTHON names one to use. The
+# venv there is kept when it is ready, unless $fresh; $kept says whether it was.
 make_venv() {
-    if venv_ready; then
+    kept=0
+    if [ "$fresh" = 0 ] && venv_ready; then
+        kept=1
         return
     fi
     rm -rf "$venv"
