@@ -3,7 +3,8 @@
 Its pip installs a release's folder as far as the install's checks look, without Qt: it copies
 the package into site-packages, with the dist-info of the version its files say and of PySide6
 6.11.3, writes the media-tagger command, which runs the package, and adds the folder's
-pyproject.toml to pip-installs.json. ``pip check`` fails while the venv holds a file named
+pyproject.toml to pip-installs.json, and the options and PIP_NO_CACHE_DIR it ran with to
+pip-runs.json. ``pip check`` fails while the venv holds a file named
 pip-check-fails, saying what that holds, and ``pip list`` lists the dist-infos. Run as a
 script, this makes such a venv in the folder named, which is how the stand-ins for python3 and
 uv make theirs.
@@ -19,11 +20,18 @@ CHECK_FAILS = "pip-check-fails"
 QT_VERSION = "6.11.3"
 
 PIP = f"""\
-import json, re, shutil, sys, sysconfig
+import json, os, re, shutil, sys, sysconfig
 from pathlib import Path
 
 prefix = Path(sys.prefix)
 site = Path(sysconfig.get_path("purelib"))
+
+
+def note(name, entry):
+    notes = prefix / name
+    entries = json.loads(notes.read_text()) if notes.exists() else []
+    entries.append(entry)
+    notes.write_text(json.dumps(entries))
 
 
 def dist_info(name, version):
@@ -46,10 +54,9 @@ elif command == ["list"]:
         print(*folder.name.removesuffix(".dist-info").split("-"))
 elif command == ["install"]:
     source = Path(sys.argv[-1])
-    notes = prefix / "pip-installs.json"
-    installs = json.loads(notes.read_text()) if notes.exists() else []
-    installs.append((source / "pyproject.toml").read_text())
-    notes.write_text(json.dumps(installs))
+    note("pip-installs.json", (source / "pyproject.toml").read_text())
+    cache = os.environ.get("PIP_NO_CACHE_DIR")
+    note("pip-runs.json", {{"options": sys.argv[2:-1], "PIP_NO_CACHE_DIR": cache}})
     package = source / "src" / "media_tagger"
     init = (package / "__init__.py").read_text()
     version = re.search(r'^__version__ = "(.*)"$', init, re.MULTILINE).group(1)

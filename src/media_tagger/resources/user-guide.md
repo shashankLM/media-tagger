@@ -299,6 +299,9 @@ settings and tags:
 sh {path:install}/scripts/install.sh --uninstall
 ```
 
+When the install downloaded uv, which made its Python environment, it offers to remove that
+too, with the Python uv got for Media Tagger.
+
 # Keys
 
 The keys used most. {key:shortcuts} lists every one, and Preferences > Shortcuts changes

@@ -45,6 +45,20 @@ def temp_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return folder
 
 
+@pytest.fixture(autouse=True)
+def without_pip_and_uv_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep out the settings for pip and uv this session may have, which reach the script."""
+    for variable in (
+        "PIP_CACHE_DIR",
+        "PIP_NO_CACHE_DIR",
+        "UV_CACHE_DIR",
+        "UV_NO_CACHE",
+        "UV_LINK_MODE",
+        "UV_PYTHON_PREFERENCE",
+    ):
+        monkeypatch.delenv(variable, raising=False)
+
+
 def _logs(temp_folder: Path) -> list[Path]:
     return sorted(temp_folder.glob("media-tagger-install.*"))
 
@@ -146,6 +160,7 @@ class _Places:
         self.bin = home / ".local" / "bin"
         self.link = self.bin / "media-tagger"
         self.entry, self.icon = installed_files()
+        self.downloaded_uv = self.app_dir / "downloaded-uv"
 
 
 class _UserInstall(_Places):
@@ -261,11 +276,25 @@ def _python_saying(version: tuple[int, int], path: Path) -> Path:
 
 
 def _uv_stand_in(path: Path, log: Path) -> Path:
-    """A uv at ``path`` that notes how it was run, and makes venvs with the pip stand-in."""
+    """A uv at ``path`` that notes how it was run, after the settings the script gives uv. It
+    makes venvs with the pip stand-in, and as uv does, says where it keeps Pythons and removes
+    one by the name of its folder, with the links that led to it."""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         "#!/bin/sh\n"
-        f'printf "%s %s\\n" "${{UV_PYTHON_PREFERENCE-}}" "$*" >> {log}\n'
+        "{ env | grep -E '^UV_(PYTHON_PREFERENCE|LINK_MODE|NO_CACHE)=' | sort | tr '\\n' ' '\n"
+        f'  printf "%s\\n" "$*"; }} >> {log}\n'
+        "pythons=${UV_PYTHON_INSTALL_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/uv/python}\n"
+        'case "$1 $2" in\n'
+        '"python dir") echo "$pythons"; exit 0 ;;\n'
+        '"python uninstall")\n'
+        '    [ -n "$3" ] || exit 2\n'
+        '    rm -rf "$pythons/$3"\n'
+        '    for link in "$pythons"/*; do\n'
+        '        [ -L "$link" ] && [ ! -e "$link" ] && rm -f "$link"\n'
+        "    done\n"
+        "    exit 0 ;;\n"
+        "esac\n"
         "echo 'uv, standing in'\n"
         'for venv in "$@"; do :; done\n'
         f'exec {sys.executable} {STAND_IN} "$venv"\n',
@@ -621,9 +650,10 @@ def _tools(folder: Path, *missing: str, python: tuple[int, int] = (3, 14)) -> Pa
 
 
 def _astral(tools: Path, uv_log: Path, *, reachable: bool = True) -> Path:
-    """A curl in ``tools`` that hands out a uv installer for astral.sh, whose uv is a stand-in
-    noting its runs in ``uv_log``; other addresses go to the real curl. Returns the folder of
-    the release, where the installer notes how it ran."""
+    """A curl in ``tools`` that hands out a uv installer for astral.sh, which puts uv, a stand-in
+    noting its runs in ``uv_log``, and uvx in place, and leaves its receipt, as uv's does; other
+    addresses go to the real curl. Returns the folder of the release, where the installer notes
+    how it ran."""
     real = shutil.which("curl")
     if real is None:
         pytest.skip("curl isn't installed")
@@ -635,6 +665,9 @@ def _astral(tools: Path, uv_log: Path, *, reachable: bool = True) -> Path:
         'echo "uv\'s installer, standing in"\n'
         'mkdir -p "$UV_INSTALL_DIR"\n'
         f'cp {release / "uv"} "$UV_INSTALL_DIR/uv"\n'
+        'touch "$UV_INSTALL_DIR/uvx"\n'
+        'receipts="${XDG_CONFIG_HOME:-$HOME/.config}/uv"\n'
+        'mkdir -p "$receipts" && echo "{}" > "$receipts/uv-receipt.json"\n'
         f'echo "UV_NO_MODIFY_PATH=$UV_NO_MODIFY_PATH" > {release / "installer.log"}\n',
         encoding="utf-8",
     )
@@ -655,6 +688,20 @@ def _uv_ran(log: Path) -> list[str]:
     return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
 
 
+def _new_venv(venv: Path, *, cache_named: bool = False) -> str:
+    """How the script has uv make ``venv``, as the uv stand-in notes it."""
+    no_cache = "" if cache_named else "UV_NO_CACHE=1 "
+    return (
+        f"UV_LINK_MODE=copy {no_cache}UV_PYTHON_PREFERENCE=only-managed "
+        f"venv --seed --python >=3.11,<3.15 {venv}"
+    )
+
+
+def _pip_runs(venv: Path) -> list[dict[str, object]]:
+    """How the pip stand-in in ``venv`` was run to install: its options, and PIP_NO_CACHE_DIR."""
+    return json.loads((venv / "pip-runs.json").read_text(encoding="utf-8"))
+
+
 @pytest.mark.parametrize("where", ["PATH", ".local/bin", ".cargo/bin"])
 def test_the_uv_at_hand_makes_the_venv_on_a_python_of_its_own(
     where: str, github: FakeGitHub, tmp_path: Path, isolated_home: Path
@@ -667,10 +714,36 @@ def test_the_uv_at_hand_makes_the_venv_on_a_python_of_its_own(
     result = _run(PATH=str(tools), MEDIA_TAGGER_REPO=github.repo)
     assert result.returncode == 0, result.stderr
     venv = update.install_source().parent / "venv"
-    assert _uv_ran(log) == [f"only-managed venv --seed --python >=3.11,<3.15 {venv}"]
+    assert _uv_ran(log) == [_new_venv(venv)]
     assert "==> Making a Python environment with uv\n" in result.stdout
     assert "astral.sh" not in result.stdout + result.stderr
     assert update.read_record(venv) is not None
+    assert not _Places(isolated_home).downloaded_uv.exists(), "a uv at hand is the user's"
+
+
+@pytest.mark.parametrize(
+    "named",
+    [(), ("PIP",), ("UV",), ("PIP", "UV")],
+    ids=["no cache named", "pip cache named", "uv cache named", "both named"],
+)
+def test_pip_and_uv_keep_no_cache_unless_one_is_named(
+    named: tuple[str, ...], github: FakeGitHub, tmp_path: Path
+) -> None:
+    """What they download, Qt's few hundred MB among it, would stay in their caches. A cache
+    named for one of them leaves the other without."""
+    log = tmp_path / "uv.log"
+    tools = _tools(tmp_path / "bin")
+    _uv_stand_in(tools / "uv", log)
+    caches = {f"{tool}_CACHE_DIR": str(tmp_path / tool.lower()) for tool in named}
+    github.release("0.1.0", _app_files("0.1.0"))
+    result = _run(PATH=str(tools), MEDIA_TAGGER_REPO=github.repo, **caches)
+    assert result.returncode == 0, result.stderr
+    venv = update.install_source().parent / "venv"
+    assert _uv_ran(log) == [_new_venv(venv, cache_named="UV" in named)]
+    [run] = _pip_runs(venv)
+    assert run["PIP_NO_CACHE_DIR"] == (None if "PIP" in named else "1")
+    assert isinstance(run["options"], list)
+    assert ("--no-cache-dir" in run["options"]) == ("PIP" not in named)
 
 
 def test_without_uv_the_install_gets_it_from_astral(
@@ -688,9 +761,10 @@ def test_without_uv_the_install_gets_it_from_astral(
     assert "==> Downloading uv from astral.sh\n" in result.stderr
     assert (release / "installer.log").read_text(encoding="utf-8") == "UV_NO_MODIFY_PATH=1\n"
     venv = update.install_source().parent / "venv"
-    assert _uv_ran(log) == [f"only-managed venv --seed --python >=3.11,<3.15 {venv}"]
+    assert _uv_ran(log) == [_new_venv(venv)]
     assert (bin_dir / "uv").is_file()
     assert update.read_record(venv) is not None
+    assert _Places(isolated_home).downloaded_uv.is_file(), "--uninstall offers to remove it"
 
 
 def test_a_reinstall_says_it_gets_uv_even_with_a_python_environment_there(
@@ -765,6 +839,206 @@ def test_a_python_named_makes_the_venv_even_with_uv_at_hand(
     assert _uv_ran(log) == []
     assert "astral.sh" not in result.stdout
     assert f"==> Making a Python environment with {python}\n" in result.stdout
+
+
+def test_the_uv_the_install_downloaded_goes_with_it(
+    github: FakeGitHub, tmp_path: Path, isolated_home: Path
+) -> None:
+    tools = _tools(tmp_path / "bin", "curl")
+    _astral(tools, tmp_path / "uv.log")
+    github.release("0.1.0", _app_files("0.1.0"))
+    result = _run(PATH=str(tools), MEDIA_TAGGER_REPO=github.repo)
+    assert result.returncode == 0, result.stderr
+    installed = _Places(isolated_home)
+    result = _run("--uninstall", PATH=str(tools))
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "Removed Media Tagger and uv. Settings and tags are kept.\n"
+    receipt = _uv_receipt()
+    for path in (installed.bin / "uv", installed.bin / "uvx", receipt.parent, installed.app_dir):
+        assert not path.exists(), path
+
+
+def test_uninstall_takes_away_the_uv_a_failed_install_downloaded(
+    github: FakeGitHub, tmp_path: Path, isolated_home: Path
+) -> None:
+    """Such an install leaves nothing of Media Tagger's but its note that it downloaded uv."""
+    tools = _tools(tmp_path / "bin", "curl", python=(3, 10))
+    release = _astral(tools, tmp_path / "uv.log")
+    (release / "uv").write_text(
+        "#!/bin/sh\necho 'error: Failed to download Python' >&2\nexit 2\n", encoding="utf-8"
+    )
+    github.release("0.1.0", _app_files("0.1.0"))
+    failed = _run(PATH=str(tools), MEDIA_TAGGER_REPO=github.repo)
+    assert failed.returncode == 1
+    installed = _Places(isolated_home)
+    assert installed.downloaded_uv.is_file() and not installed.venv.exists()
+    result = _run("--uninstall", PATH=str(tools))
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "Removed Media Tagger and uv. Settings and tags are kept.\n"
+    receipt = _uv_receipt()
+    for path in (installed.bin / "uv", installed.bin / "uvx", receipt.parent, installed.app_dir):
+        assert not path.exists(), path
+
+
+UV_PYTHON = "cpython-3.14.11-linux-x86_64-gnu"
+
+
+def _uv_receipt() -> Path:
+    """Where uv's installer leaves its receipt."""
+    return Path(os.environ["XDG_CONFIG_HOME"]) / "uv" / "uv-receipt.json"
+
+
+def _downloaded_uv(installed: _Places, log: Path, *, on_its_python: bool = True) -> Path:
+    """What the install leaves when it downloaded uv: the uv stand-in, noting its runs in
+    ``log``, uvx, the receipt of uv's installer and the install's note. The venv runs on the
+    Python uv got for it, which uv names by a link with the minor version alone, unless not
+    ``on_its_python``. Returns the folder uv keeps its Pythons in."""
+    _uv_stand_in(installed.bin / "uv", log)
+    (installed.bin / "uvx").touch()
+    receipt = _uv_receipt()
+    receipt.parent.mkdir(parents=True)
+    receipt.write_text("{}\n", encoding="utf-8")
+    installed.downloaded_uv.touch()
+    pythons = Path(os.environ["XDG_DATA_HOME"]) / "uv" / "python"
+    (pythons / UV_PYTHON / "bin").mkdir(parents=True)
+    (pythons / "cpython-3.14-linux-x86_64-gnu").symlink_to(pythons / UV_PYTHON)
+    (pythons / ".gitignore").write_text("*\n", encoding="utf-8")
+    (pythons / ".lock").touch()
+    (pythons / ".temp").mkdir()
+    python = pythons / "cpython-3.14-linux-x86_64-gnu" if on_its_python else Path(sys.base_prefix)
+    (installed.venv / "pyvenv.cfg").write_text(f"home = {python / 'bin'}\n", encoding="utf-8")
+    return pythons
+
+
+def test_uninstall_takes_away_the_uv_the_install_downloaded_with_its_python(
+    isolated_home: Path, tmp_path: Path, temp_folder: Path
+) -> None:
+    installed = _UserInstall(isolated_home)
+    log = tmp_path / "uv.log"
+    pythons = _downloaded_uv(installed, log)
+    result = _run("--uninstall")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "Removed Media Tagger, uv and its Python. Settings and tags are kept.\n"
+    assert _uv_ran(log) == [
+        "UV_NO_CACHE=1 python dir",
+        f"UV_NO_CACHE=1 python uninstall {UV_PYTHON}",
+    ]
+    receipt = _uv_receipt()
+    for path in (installed.bin / "uv", installed.bin / "uvx", receipt.parent, pythons.parent):
+        assert not path.exists(), path
+    assert not installed.downloaded_uv.exists()
+    assert installed.tags.is_file()
+    assert _logs(temp_folder) == []
+
+
+@pytest.mark.skipif(shutil.which("script") is None, reason="script(1) gives it a terminal")
+def test_uninstall_asks_before_it_takes_away_uv(isolated_home: Path, tmp_path: Path) -> None:
+    installed = _UserInstall(isolated_home)
+    log = tmp_path / "uv.log"
+    pythons = _downloaded_uv(installed, log)
+    result = _on_terminal("--uninstall", answer="y\nn")
+    assert result.returncode == 0, result.stdout
+    assert (
+        "Remove uv too, which the install downloaded, and the Python uv got for Media Tagger? [Y/n]"
+    ) in result.stdout
+    assert "Removed Media Tagger. Settings and tags are kept.\n" in result.stdout
+    assert _uv_ran(log) == ["UV_NO_CACHE=1 python dir"]
+    for path in (installed.bin / "uv", installed.bin / "uvx", _uv_receipt(), pythons / UV_PYTHON):
+        assert path.exists(), path
+    assert not installed.downloaded_uv.exists(), "a uv kept is the user's now"
+    assert not installed.venv.exists()
+
+
+@pytest.mark.skipif(shutil.which("script") is None, reason="script(1) gives it a terminal")
+def test_uninstall_takes_away_uv_alone_when_the_venv_runs_on_another_python(
+    isolated_home: Path, tmp_path: Path
+) -> None:
+    installed = _UserInstall(isolated_home)
+    log = tmp_path / "uv.log"
+    pythons = _downloaded_uv(installed, log, on_its_python=False)
+    result = _on_terminal("--uninstall", answer="y\ny")
+    assert result.returncode == 0, result.stdout
+    assert "Remove uv too, which the install downloaded? [Y/n]" in result.stdout
+    assert "Removed Media Tagger and uv. Settings and tags are kept.\n" in result.stdout
+    assert _uv_ran(log) == ["UV_NO_CACHE=1 python dir"]
+    assert not (installed.bin / "uv").exists() and not _uv_receipt().exists()
+    assert (pythons / UV_PYTHON).is_dir()
+
+
+def test_uninstall_finds_uvs_python_through_a_linked_data_folder(
+    isolated_home: Path, tmp_path: Path
+) -> None:
+    """As when ~/.local/share is a link to another disk: uv names the folder of its Pythons
+    through the link."""
+    disk = tmp_path / "disk"
+    disk.mkdir()
+    (isolated_home / ".local").mkdir()
+    (isolated_home / ".local" / "share").symlink_to(disk)
+    installed = _UserInstall(isolated_home)
+    pythons = _downloaded_uv(installed, tmp_path / "uv.log")
+    result = _run("--uninstall")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "Removed Media Tagger, uv and its Python. Settings and tags are kept.\n"
+    assert not (pythons / UV_PYTHON).exists()
+
+
+def test_uninstall_leaves_what_else_uv_holds(isolated_home: Path, tmp_path: Path) -> None:
+    installed = _UserInstall(isolated_home)
+    pythons = _downloaded_uv(installed, tmp_path / "uv.log")
+    other = pythons / "cpython-3.12.8-linux-x86_64-gnu"
+    other.mkdir()
+    settings = _uv_receipt().with_name("uv.toml")
+    settings.write_text("", encoding="utf-8")
+    result = _run("--uninstall")
+    assert result.returncode == 0, result.stderr
+    assert not (pythons / UV_PYTHON).exists()
+    assert not (pythons / "cpython-3.14-linux-x86_64-gnu").is_symlink()
+    assert other.is_dir() and (pythons / ".lock").is_file()
+    assert settings.is_file() and not _uv_receipt().exists()
+
+
+def test_uninstall_leaves_a_uv_the_install_didnt_download(
+    isolated_home: Path, tmp_path: Path
+) -> None:
+    installed = _UserInstall(isolated_home)
+    log = tmp_path / "uv.log"
+    pythons = _downloaded_uv(installed, log)
+    installed.downloaded_uv.unlink()
+    result = _run("--uninstall")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "Removed Media Tagger. Settings and tags are kept.\n"
+    assert _uv_ran(log) == []
+    for path in (installed.bin / "uv", installed.bin / "uvx", _uv_receipt(), pythons / UV_PYTHON):
+        assert path.exists(), path
+
+
+def test_when_uv_cant_remove_its_python_the_uninstall_says_why_and_can_run_again(
+    isolated_home: Path, tmp_path: Path, temp_folder: Path
+) -> None:
+    installed = _UserInstall(isolated_home)
+    uv_log = tmp_path / "uv.log"
+    pythons = _downloaded_uv(installed, uv_log)
+    (installed.bin / "uv").write_text(
+        "#!/bin/sh\n"
+        f'[ "$1 $2" = "python dir" ] && echo {shlex.quote(str(pythons))} && exit 0\n'
+        "echo 'error: Python 3.14.11 is in use' >&2\n"
+        "exit 2\n",
+        encoding="utf-8",
+    )
+    result = _run("--uninstall")
+    assert result.returncode == 1
+    [log] = _logs(temp_folder)
+    python = (pythons / UV_PYTHON).resolve()
+    assert result.stderr == (
+        f"install.sh: couldn't remove the Python in {python}: error: Python 3.14.11 is in use\n"
+        f"Log of this install, for what went wrong: {log}\n"
+    )
+    assert (installed.bin / "uv").is_file() and installed.downloaded_uv.is_file()
+    _uv_stand_in(installed.bin / "uv", uv_log)
+    again = _run("--uninstall")
+    assert again.returncode == 0, again.stderr
+    assert again.stdout == "Removed Media Tagger, uv and its Python. Settings and tags are kept.\n"
+    assert not python.exists() and not installed.venv.exists()
 
 
 def test_the_terminal_gets_a_line_a_step_and_the_log_everything(
@@ -860,7 +1134,6 @@ NOTHING_TO_CHANGE = (
     "Media Tagger 0.1.0 is installed already, and all in order: nothing to change.\n"
 )
 PIP_CHECK_FAILED = "pyside6-addons 6.12.0 requires shiboken6, which is not installed.\n"
-NEW_VENV = "only-managed venv --seed --python >=3.11,<3.15 {venv}"
 
 
 @pytest.fixture
@@ -1029,7 +1302,7 @@ def test_a_reinstall_makes_the_python_environment_again(
         assert "Reinstall it anyway? [y/N]" in result.stdout
     assert result.returncode == 0, result.stdout + result.stderr
     assert "Media Tagger 0.1.0 is installed.\n" in result.stdout
-    assert _uv_ran(uv_notes) == [NEW_VENV.format(venv=installed.venv)]
+    assert _uv_ran(uv_notes) == [_new_venv(installed.venv)]
     assert not (installed.venv / "left-behind").exists()
     assert _pip_installs(installed.venv) == ["# 0.1.0\n"]
     assert len(_archives(github)) == downloaded + 1
@@ -1196,7 +1469,7 @@ def test_packages_out_of_order_get_a_new_python_environment(
         "==> Downloading Media Tagger 0.1.0\n==> Making a Python environment with uv\n"
         "==> Installing Media Tagger 0.1.0 and Qt, which can take a few minutes\n\n"
     )
-    assert _uv_ran(uv_notes) == [NEW_VENV.format(venv=installed.venv)]
+    assert _uv_ran(uv_notes) == [_new_venv(installed.venv)]
     assert _pip_installs(installed.venv) == ["# 0.1.0\n"]
     record = update.read_record(installed.venv)
     assert record is not None and record.version == "0.1.0"
@@ -1221,7 +1494,7 @@ def test_a_new_release_gets_a_new_python_environment_when_its_packages_are_out_o
     assert PIP_CHECK_FAILED not in result.stdout, "what is out of order is for the log"
     [log] = _logs(temp_folder)
     assert f"Its packages are out of order: pip check says {PIP_CHECK_FAILED}" in log.read_text()
-    assert _uv_ran(uv_notes) == [NEW_VENV.format(venv=installed.venv)]
+    assert _uv_ran(uv_notes) == [_new_venv(installed.venv)]
     assert _pip_installs(installed.venv) == ["# 0.2.0\n"]
     assert update.read_record(installed.venv) == _installed("0.2.0", second, github)
     assert len(_archives(github)) == downloaded + 1, "the release is downloaded once"

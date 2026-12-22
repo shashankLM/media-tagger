@@ -348,6 +348,7 @@ def test_the_user_install_stays_below_qt_6_12(
     log = tmp_path / "pip.log"
     python = _fake_python(tmp_path / "python", f'printf "%s\\n" "$@" > {log}')
     monkeypatch.setattr(sys, "executable", str(python))
+    monkeypatch.delenv("PIP_CACHE_DIR", raising=False)
     update.install_archive(archive, github.repo, quiet=True)
     *options, folder = log.read_text(encoding="utf-8").splitlines()
     assert options == [
@@ -356,9 +357,34 @@ def test_the_user_install_stays_below_qt_6_12(
         "install",
         "--disable-pip-version-check",
         "--no-input",
+        "--no-cache-dir",
         "PySide6<6.12",
     ]
     assert folder.endswith("/build")
+
+
+@pytest.mark.parametrize(
+    "cache", [None, "", "/somewhere/pip-cache"], ids=["unset", "empty", "named"]
+)
+def test_pip_keeps_no_cache_unless_one_is_named(
+    cache: str | None,
+    github: FakeGitHub,
+    tmp_path: Path,
+    venv: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """What pip downloads, Qt's few hundred MB among it, would stay in its cache."""
+    archive = github.save_archive(github.publish("first", FIRST), tmp_path / "first.zip")
+    log = tmp_path / "pip.log"
+    python = _fake_python(tmp_path / "python", f'printf "%s\\n" "$@" > {log}')
+    monkeypatch.setattr(sys, "executable", str(python))
+    if cache is None:
+        monkeypatch.delenv("PIP_CACHE_DIR", raising=False)
+    else:
+        monkeypatch.setenv("PIP_CACHE_DIR", cache)
+    update.install_archive(archive, github.repo, quiet=True)
+    options = log.read_text(encoding="utf-8").splitlines()
+    assert ("--no-cache-dir" in options) == (not cache)
 
 
 def test_what_was_printed_comes_before_the_output_of_pip(tmp_path: Path) -> None:
@@ -412,11 +438,15 @@ def test_with_a_log_pip_says_all_there_and_nothing_on_the_terminal(
     log = tmp_path / "install.log"
     log.write_text("what the script wrote\n")
     monkeypatch.setenv(update.INSTALL_LOG, str(log))
+    monkeypatch.delenv("PIP_CACHE_DIR", raising=False)
     assert update.main(["install-archive", str(archive), github.repo]) == 0
     assert capsys.readouterr() == ("", "")
     first, pip_said, *rest = log.read_text().splitlines()
     assert first == "what the script wrote"
-    verbose = "-m pip install --disable-pip-version-check --no-input --verbose PySide6<6.12 "
+    verbose = (
+        "-m pip install --disable-pip-version-check --no-input --no-cache-dir --verbose "
+        "PySide6<6.12 "
+    )
     assert pip_said.startswith(f"pip says this: {verbose}"), pip_said
     assert rest == [f"Installed Media Tagger 0.1.0 from {github.repo}"]
     assert update.read_record(venv) is not None

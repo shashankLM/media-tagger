@@ -16,7 +16,8 @@
 # says so, and offers to reinstall it in a new Python environment; --reinstall does that in any
 # case. Another release goes in place of the one there, in the same Python environment unless
 # its packages are out of order. Help > Update Media Tagger… and `media-tagger --update` update
-# it too. --uninstall takes it all away; settings and tags stay.
+# it too. --uninstall takes it all away, settings and tags aside, and offers to take the uv it
+# downloaded too, with the Python uv got for it.
 #
 # It runs from a clone (scripts/install.sh) or on its own:
 #   curl -fsSL https://github.com/shashankLM/media-tagger/releases/latest/download/install.sh | sh
@@ -27,7 +28,8 @@
 #
 # uv makes the venv, on a Python of its own: the uv on PATH, in ~/.local/bin or ~/.cargo/bin, or
 # one it downloads from astral.sh into ~/.local/bin. python3 makes it only when uv can't be had,
-# and MEDIA_TAGGER_PYTHON names a Python to make it with instead.
+# and MEDIA_TAGGER_PYTHON names a Python to make it with instead. pip and uv keep no cache of
+# what they download, unless PIP_CACHE_DIR or UV_CACHE_DIR names one.
 #
 # --local installs the clone it runs from instead, as a local build: its working tree with the
 # changes not yet committed, or with --local=REV a commit of it. The newest release can replace
@@ -60,6 +62,20 @@ link=$bin_dir/media-tagger
 program=$venv/bin/media-tagger
 entry=$data_home/applications/media-tagger.desktop
 icon=$data_home/icons/hicolor/scalable/apps/media-tagger.svg
+# Left when the install downloaded uv (fetch_uv), which --uninstall then offers to remove, with
+# the receipt its installer writes.
+downloaded_uv=$app_dir/downloaded-uv
+uv_receipt=${XDG_CONFIG_HOME:-$HOME/.config}/uv/uv-receipt.json
+
+# What pip and uv download for the install, Qt's few hundred MB among it, goes once they are
+# done, unless the user names a cache for them.
+if [ -z "${PIP_CACHE_DIR:-}" ]; then
+    export PIP_NO_CACHE_DIR=1
+fi
+if [ -z "${UV_CACHE_DIR:-}" ]; then
+    export UV_NO_CACHE=1
+fi
+
 # Set as the install goes: its log (start_log), the folder it downloads into, whether it has
 # begun to change the install, which keeps the log, and whether nothing was installed before.
 log=""
@@ -131,7 +147,7 @@ usage() {
     say "  --reinstall  install it again in a new Python environment, even when nothing needs it"
     say "  --local      install the clone this runs from, with changes not yet committed"
     say "  --local=REV  install a commit of that clone, such as HEAD"
-    say "  --uninstall  remove it; settings and tags stay"
+    say "  --uninstall  remove it, and the uv it downloaded; settings and tags stay"
 }
 
 main() {
@@ -680,8 +696,8 @@ find_uv() {
     return 1
 }
 
-# Downloads uv into $bin_dir and prints its path; its installer's output goes to the log, and
-# the line for the user to stderr.
+# Downloads uv into $bin_dir and prints its path, leaving $downloaded_uv for --uninstall; its
+# installer's output goes to the log, and the line for the user to stderr.
 fetch_uv() {
     if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
         return 1
@@ -689,13 +705,17 @@ fetch_uv() {
     step "Downloading uv from astral.sh" >&2
     download https://astral.sh/uv/install.sh "$work/uv-install.sh" &&
         logged env UV_INSTALL_DIR="$bin_dir" UV_NO_MODIFY_PATH=1 sh "$work/uv-install.sh" &&
-        [ -x "$bin_dir/uv" ] && put "$bin_dir/uv"
+        [ -x "$bin_dir/uv" ] || return 1
+    mkdir -p "$app_dir" && : >"$downloaded_uv"
+    put "$bin_dir/uv"
 }
 
+# The venv gets copies of pip's files, not links into uv's cache: that one goes when uv is done,
+# unless a cache is named, and the user may empty one that is.
 venv_with_uv() {
     step "Making a Python environment with uv"
-    if logged env UV_PYTHON_PREFERENCE=only-managed "$1" venv --seed --python ">=3.11,<3.15" \
-        "$venv"; then
+    if logged env UV_PYTHON_PREFERENCE=only-managed UV_LINK_MODE=copy "$1" venv --seed \
+        --python ">=3.11,<3.15" "$venv"; then
         note "Made $venv, on $("$venv/bin/python" -V 2>&1)"
         return 0
     fi
@@ -763,11 +783,26 @@ ours_in_menu() {
 }
 
 uninstall_app() {
-    if ! ours_linked && ! ours_in_menu && [ ! -e "$venv" ] && [ ! -e "$source_dir" ]; then
+    if ! ours_linked && ! ours_in_menu && [ ! -e "$venv" ] && [ ! -e "$source_dir" ] &&
+        [ ! -e "$downloaded_uv" ]; then
         say "Media Tagger isn't installed in $(tilde "$app_dir"): nothing to remove."
         return
     fi
+    start_log
     ask "Remove Media Tagger from $(tilde "$app_dir")? Settings and tags stay." y || nothing_changed
+    uv=""
+    python=""
+    if [ -f "$downloaded_uv" ] && [ -x "$bin_dir/uv" ]; then
+        if python=$(uv_python "$bin_dir/uv"); then
+            question="Remove uv too, which the install downloaded, and the Python uv got for \
+Media Tagger?"
+        else
+            question="Remove uv too, which the install downloaded?"
+        fi
+        if ask "$question" y; then
+            uv=$bin_dir/uv
+        fi
+    fi
     if ours_linked; then
         rm -f -- "$link"
     fi
@@ -778,9 +813,50 @@ uninstall_app() {
             rm -f -- "$entry" "$icon"
         fi
     fi
+    removed="Media Tagger"
+    if [ -n "$uv" ]; then
+        remove_uv
+        if [ -n "$python" ]; then
+            removed="Media Tagger, uv and its Python"
+        else
+            removed="Media Tagger and uv"
+        fi
+    fi
+    # The venv and the release copy go after uv's Python: should uv fail to remove it, the same
+    # command can run again, from the release copy, and find that Python through the venv.
     rm -rf -- "$venv" "$source_dir"
+    rm -f -- "$downloaded_uv"
     rmdir -- "$app_dir" 2>/dev/null || true
-    outcome "Removed Media Tagger. Settings and tags are kept."
+    outcome "Removed $removed. Settings and tags are kept."
+}
+
+# Prints the folder of the Python the venv runs on, as its pyvenv.cfg names it, if uv $1 holds
+# it: uv names it by a link with the minor version alone, which leads to that folder.
+uv_python() {
+    home=$(sed -n 's/^home *= *//p' "$venv/pyvenv.cfg" 2>/dev/null) && [ -n "$home" ] || return 1
+    folder=$(CDPATH='' cd -P -- "$home/.." 2>/dev/null && pwd -P) || return 1
+    installs=$("$1" python dir 2>>"$log") || return 1
+    installs=$(CDPATH='' cd -P -- "$installs" 2>/dev/null && pwd -P) || return 1
+    [ "${folder%/*}" = "$installs" ] || return 1
+    put "$folder"
+}
+
+# Removes uv $uv, which the install downloaded, with uvx and its installer's receipt, and first
+# the Python $python, if uv got one for the venv; when uv then holds no other Python, the folder
+# it keeps them in goes too.
+remove_uv() {
+    if [ -n "$python" ]; then
+        logged "$uv" python uninstall "${python##*/}" ||
+            die "couldn't remove the Python in $python: $(last_said)"
+        installs=${python%/*}
+        if [ -z "$(find "$installs" -mindepth 1 -maxdepth 1 ! -name .gitignore ! -name .lock \
+            ! -name .temp 2>/dev/null)" ]; then
+            rm -rf -- "$installs"
+            rmdir -- "${installs%/*}" 2>/dev/null || true
+        fi
+    fi
+    rm -f -- "$uv" "$bin_dir/uvx" "$uv_receipt"
+    rmdir -- "${uv_receipt%/*}" 2>/dev/null || true
 }
 
 # On one line, so the shell has read the whole script before running it: an update may
