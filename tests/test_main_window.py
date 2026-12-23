@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QByteArray, QEvent, QProcess, Qt
-from PySide6.QtGui import QAction
+from PySide6.QtGui import QAction, QClipboard
 from PySide6.QtWidgets import QApplication, QDialog, QLabel, QMenu, QSplitter, QToolButton
 from pytestqt.qtbot import QtBot
 
@@ -287,6 +287,61 @@ def test_next_unreviewed_skips_reviewed_files(
     window.workspace.set_reviewed(["p1.png", "p2.png"], True)
     window.commands["next_unreviewed"].trigger()
     assert window.current is not None and window.current.rel == "p3.png"
+
+
+@pytest.fixture
+def clipboard(qapp: QApplication) -> QClipboard:
+    board = QApplication.clipboard()
+    board.clear()
+    return board
+
+
+@pytest.fixture
+def toasts(window: MainWindow, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    said: list[str] = []
+    monkeypatch.setattr(window.canvas, "toast", lambda text, *_: said.append(text))
+    return said
+
+
+def test_ctrl_c_copies_the_files_path_and_ctrl_shift_c_its_name_even_view_only(
+    qtbot: QtBot, window: MainWindow, photos: Path, clipboard: QClipboard, toasts: list[str]
+) -> None:
+    assert not window.commands["copy_path"].isEnabled()
+    _open(qtbot, window, photos)
+    ctrl, shift = Qt.KeyboardModifier.ControlModifier, Qt.KeyboardModifier.ShiftModifier
+    window.commands["next"].trigger()
+    window.commands["lock"].setChecked(True)
+    toasts.clear()
+    qtbot.keyClick(window.library.view, Qt.Key.Key_C, ctrl)
+    assert clipboard.text() == str(photos.resolve() / "p1.png")
+    qtbot.keyClick(window.library.view, Qt.Key.Key_C, ctrl | shift)
+    assert clipboard.text() == "p1.png"
+    assert toasts == ["Copied the path", "Copied the name"]
+
+
+def test_copying_several_selected_files_copies_a_line_each(
+    qtbot: QtBot, window: MainWindow, photos: Path, clipboard: QClipboard, toasts: list[str]
+) -> None:
+    _open(qtbot, window, photos)
+    window.commands["extend_next"].trigger()
+    window.commands["extend_next"].trigger()
+    window.commands["copy_name"].trigger()
+    assert clipboard.text() == "p0.png\np1.png\np2.png"
+    window.commands["copy_path"].trigger()
+    assert clipboard.text().split("\n") == [str(photos.resolve() / f"p{i}.png") for i in range(3)]
+    assert toasts == ["Copied 3 names", "Copied 3 paths"]
+
+
+def test_ctrl_c_in_a_text_field_copies_its_text(
+    qtbot: QtBot, window: MainWindow, photos: Path, clipboard: QClipboard
+) -> None:
+    _open(qtbot, window, photos)
+    field = window.library.filter_edit
+    field.setFocus()
+    qtbot.keyClicks(field, "dusk")
+    field.selectAll()
+    qtbot.keyClick(field, Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier)
+    assert clipboard.text() == "dusk"
 
 
 def _badges(window: MainWindow) -> list[str]:

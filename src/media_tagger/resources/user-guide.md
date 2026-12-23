@@ -111,6 +111,9 @@ The CSV and JSON [exports](#exporting) record whether each file is reviewed.
 {key:last} to the first and last. {key:next_unreviewed} skips to the next file not yet
 reviewed. Or click a file in the list.
 
+{key:copy_path} copies the file's full path and {key:copy_name} its name, for every
+selected file when there are several, one per line.
+
 ## Zoom
 
 - {key:zoom_fit} fits the media to the window, and {key:zoom_actual} shows it at actual
@@ -317,6 +320,7 @@ them.
 | {key:next} / {key:previous} | Next / previous file |
 | {key:extend_next} / {key:extend_previous} | Extend the selection |
 | {key:next_unreviewed} / {key:previous_unreviewed} | Next / previous file not reviewed |
+| {key:copy_path} / {key:copy_name} | Copy the file's path / name |
 | {key:filter} | Filter the file list |
 | {key:play_pause} | Play / pause |
 | {key:step_forward} / {key:step_back} | Next / previous frame |

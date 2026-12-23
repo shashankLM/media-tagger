@@ -5,7 +5,8 @@ Edits go straight to the workspace, which writes them before the screen changes,
 is no "save" and nothing to lose on quit.
 
 **Targets.** A tag key changes the selected files when more than one is selected, else the
-current file. The tag panel shows the state of exactly those files.
+current file. The tag panel shows the state of exactly those files, and copying a path or
+name copies theirs.
 
 **Opening is off the GUI thread.** Scanning a large folder and folding its tag log take
 seconds on a slow disk. Each open is a request object; a newer one cancels the older, and a
@@ -345,6 +346,8 @@ class MainWindow(QMainWindow):
             "quit": self.close,
             "undo": lambda: self._history("Undo", Workspace.undo),
             "redo": lambda: self._history("Redo", Workspace.redo),
+            "copy_path": lambda: self._copy_targets("path", lambda item: str(item.path)),
+            "copy_name": lambda: self._copy_targets("name", lambda item: item.name),
             "copy_previous": self.copy_previous,
             "clear_tags": self.clear_tags,
             "review_next": self.review_and_next,
@@ -764,6 +767,19 @@ class MainWindow(QMainWindow):
             self._canvas.toast(f"No unreviewed files {'below' if direction > 0 else 'above'}")
         else:
             self._library.set_current(found)
+
+    # -- copying ------------------------------------------------------------------------------
+
+    def _copy_targets(self, what: str, text: Callable[[MediaItem], str]) -> None:
+        """Put ``text`` of each target on the clipboard, a line each, in list order."""
+        workspace = self._workspace
+        items = [workspace.item(rel) for rel in self._targets()] if workspace is not None else []
+        lines = [text(item) for item in items if item is not None]
+        if not lines:
+            return
+        QApplication.clipboard().setText("\n".join(lines))
+        copied = plural(len(lines), what) if len(lines) > 1 else f"the {what}"
+        self._canvas.toast(f"Copied {copied}")
 
     # -- tagging ------------------------------------------------------------------------------
 
@@ -1372,7 +1388,7 @@ class MainWindow(QMainWindow):
         self.commands["redo"].setEnabled(can_redo)
         self.commands["new_tag"].setEnabled(not self._view_only)
         self.commands["edit_tagset"].setEnabled(not self._view_only)
-        for action_id in ("reload", "export", "edit_crop"):
+        for action_id in ("reload", "export", "edit_crop", "copy_path", "copy_name"):
             self.commands[action_id].setEnabled(workspace is not None)
         self._submenus["crop"].menuAction().setEnabled(workspace is not None)
 

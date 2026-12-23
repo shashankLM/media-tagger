@@ -231,6 +231,7 @@ F1 opens the user guide and Shift+F1 lists every shortcut. The ones used most:
 | Down / Up, PgDown / PgUp      | Next / previous file                   |
 | Shift+Down / Shift+Up         | Extend the selection                   |
 | N / Shift+N                   | Next / previous file not reviewed      |
+| Ctrl+C / Ctrl+Shift+C         | Copy the file's path / name            |
 | Space                         | Play / pause                           |
 | Right / Left                  | Next / previous frame                  |
 | Shift+Right / Shift+Left      | 1 second forward / back                |
