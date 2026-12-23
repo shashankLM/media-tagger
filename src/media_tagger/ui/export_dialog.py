@@ -27,7 +27,7 @@ from media_tagger.ui.text import plural
 class ExportFormat(Enum):
     CSV = ("CSV: one row per file, tags in one column", "-tags.csv")
     ONE_HOT = ("CSV: a 0/1 column per tag", "-tags-one-hot.csv")
-    JSON = ("JSON: files, tags and the tag set", "-tags.json")
+    JSON = ("JSON: files, tags, comments and the tag set", "-tags.json")
     FOLDERS = ("Folders: one per tag, with links to its files", "-by-tag")
 
     @property
