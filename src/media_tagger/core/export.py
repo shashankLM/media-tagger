@@ -3,6 +3,8 @@
 Tags are written by name, in tag-set order. A tag id the set does not know (from a log
 merged in from someone else's set) is written as the raw id rather than dropped, so an
 export never silently loses data.
+
+Comments go last in a CSV row, all in one cell (``comments_cell``); JSON lists them.
 """
 
 from __future__ import annotations
@@ -11,11 +13,13 @@ import csv
 import io
 import json
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from media_tagger.core.atomic import write_text_atomic
 from media_tagger.core.media import MediaItem
+from media_tagger.core.taglog import Comment
 from media_tagger.core.workspace import Workspace
 
 NO_TAGS_FOLDER = "_no tags"
@@ -33,6 +37,7 @@ class Row:
     item: MediaItem
     tags: list[str]
     reviewed: bool
+    comments: tuple[Comment, ...]
 
 
 def rows(workspace: Workspace) -> list[Row]:
@@ -42,8 +47,15 @@ def rows(workspace: Workspace) -> list[Row]:
     for item in workspace.items:
         annotation = workspace.annotation(item.rel)
         ids = sorted(annotation.tags, key=lambda t: (order.get(t, len(order)), t))
-        result.append(Row(item, [names.get(t, t) for t in ids], annotation.reviewed))
+        tags = [names.get(t, t) for t in ids]
+        result.append(Row(item, tags, annotation.reviewed, annotation.comments))
     return result
+
+
+def comments_cell(comments: Sequence[Comment]) -> str:
+    """Comments as one CSV cell. Each starts with a line naming when and by whom,
+    ``[<at> <by>]``, and runs to the next such line, so a comment may span lines."""
+    return "\n".join(f"[{' '.join(filter(None, (c.at, c.by)))}]\n{c.text}" for c in comments)
 
 
 def export_csv(workspace: Workspace, path: Path, *, one_hot: bool = False) -> int:
@@ -55,16 +67,30 @@ def export_csv(workspace: Workspace, path: Path, *, one_hot: bool = False) -> in
         known = [tag.name for tag in workspace.tagset.tags]
         unknown = sorted({tag for row in data for tag in row.tags} - set(known))
         columns = known + unknown
-        writer.writerow(["path", "kind", "reviewed", *columns])
+        writer.writerow(["path", "kind", "reviewed", *columns, "comments"])
         for row in data:
             present = set(row.tags)
             flags = [int(name in present) for name in columns]
-            writer.writerow([row.item.rel, row.item.kind.value, int(row.reviewed), *flags])
+            writer.writerow(
+                [
+                    row.item.rel,
+                    row.item.kind.value,
+                    int(row.reviewed),
+                    *flags,
+                    comments_cell(row.comments),
+                ]
+            )
     else:
-        writer.writerow(["path", "kind", "reviewed", "tags"])
+        writer.writerow(["path", "kind", "reviewed", "tags", "comments"])
         for row in data:
             writer.writerow(
-                [row.item.rel, row.item.kind.value, int(row.reviewed), ";".join(row.tags)]
+                [
+                    row.item.rel,
+                    row.item.kind.value,
+                    int(row.reviewed),
+                    ";".join(row.tags),
+                    comments_cell(row.comments),
+                ]
             )
     write_text_atomic(path, buffer.getvalue())
     return len(data)
@@ -81,6 +107,7 @@ def export_json(workspace: Workspace, path: Path) -> int:
                 "kind": row.item.kind.value,
                 "tags": row.tags,
                 "reviewed": row.reviewed,
+                "comments": [{"text": c.text, "by": c.by, "at": c.at} for c in row.comments],
             }
             for row in data
         ],

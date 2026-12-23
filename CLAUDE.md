@@ -32,7 +32,8 @@ modules that must never import Qt; a new Qt-free module goes on that list.
   folder falls back to `paths.data_dir() / "workspaces"`. A log whose header names a newer
   version opens read-only (`Folded.newer`), a newer tag set is refused, and the default tag
   set isn't saved over a newer one: the user install can go back to an older release, which
-  mustn't misread or lose them.
+  mustn't misread or lose them. So a log stays at version 1 until its first comment, which
+  `TagLog.append` writes after a version-2 header: releases up to 0.4.0 open it read-only.
 - **Tag root.** A folder inside one with tag data uses that data: `workspace.tag_root`
   finds the nearest at or above it. `Workspace.root` is that folder, which every key is
   relative to; `Workspace.folder` is the one opened, which the title, recent folders, crop
@@ -46,7 +47,12 @@ modules that must never import Qt; a new Qt-free module goes on that list.
   spacing) so interface zoom and density reach everything.
 - **Keys.** Actions live on the main window. Line edits claim Return, Enter and Escape
   through `ui/keys.keep_keys`. The filter and add-tag fields take `ClickFocus`, so the
-  digit keys tag instead of typing.
+  digit keys tag instead of typing. The comment box claims Enter with any modifiers and
+  Escape itself (`ui/comments.py`), and Tab leaves it.
+- **Comments** are only added; undo takes one back. Text left in the comment box goes to
+  the files it was typed for (`MainWindow._comment_on`) when the panel moves on or the keys
+  leave the box. A new path that locks the window or replaces its workspace calls
+  `_save_comment_draft()` first, as opening does before the log is read again.
 - **Library filter.** Filter changes go through `_rows_filter_change()`
   (`beginFilterChange`/`endFilterChange(Direction.Rows)`, PySide6 6.10+). The current and
   selected files stay pinned, visible under any filter.

@@ -6,14 +6,17 @@ from pathlib import Path
 
 import pytest
 
+from media_tagger.core import taglog
 from media_tagger.core.export import (
     NO_TAGS_FOLDER,
     ExportError,
+    comments_cell,
     export_csv,
     export_json,
     export_tag_folders,
 )
 from media_tagger.core.media import scan
+from media_tagger.core.taglog import Comment
 from media_tagger.core.tagset import TagSet
 from media_tagger.core.workspace import Workspace
 
@@ -46,10 +49,10 @@ def test_csv_lists_every_file_with_tags_in_tag_set_order(
     out = tmp_path / "tags.csv"
     assert export_csv(workspace, out) == 3
     assert _read_csv(out) == [
-        ["path", "kind", "reviewed", "tags"],
-        ["a.jpg", "image", "0", "Night;Rain"],
-        ["c.png", "image", "1", ""],
-        ["sub/b.mp4", "video", "0", ""],
+        ["path", "kind", "reviewed", "tags", "comments"],
+        ["a.jpg", "image", "0", "Night;Rain", ""],
+        ["c.png", "image", "1", "", ""],
+        ["sub/b.mp4", "video", "0", "", ""],
     ]
 
 
@@ -57,8 +60,8 @@ def test_one_hot_csv_has_a_column_per_tag(workspace: Workspace, tmp_path: Path) 
     out = tmp_path / "tags.csv"
     export_csv(workspace, out, one_hot=True)
     header, first, *_ = _read_csv(out)
-    assert header == ["path", "kind", "reviewed", "Night", "Rain"]
-    assert first == ["a.jpg", "image", "0", "1", "1"]
+    assert header == ["path", "kind", "reviewed", "Night", "Rain", "comments"]
+    assert first == ["a.jpg", "image", "0", "1", "1", ""]
 
 
 def test_json_carries_the_tag_set_and_every_item(workspace: Workspace, tmp_path: Path) -> None:
@@ -71,6 +74,7 @@ def test_json_carries_the_tag_set_and_every_item(workspace: Workspace, tmp_path:
         "kind": "image",
         "tags": ["Night", "Rain"],
         "reviewed": False,
+        "comments": [],
     }
     assert len(document["items"]) == 3
 
@@ -79,7 +83,7 @@ def test_unknown_tag_ids_are_written_raw_not_dropped(workspace: Workspace, tmp_p
     workspace.set_tags(["c.png"], frozenset({"mystery"}))
     out = tmp_path / "tags.csv"
     export_csv(workspace, out)
-    assert _read_csv(out)[2] == ["c.png", "image", "1", "mystery"]
+    assert _read_csv(out)[2] == ["c.png", "image", "1", "mystery", ""]
 
 
 def test_one_hot_csv_gives_unknown_tag_ids_a_column_too(
@@ -89,9 +93,35 @@ def test_one_hot_csv_gives_unknown_tag_ids_a_column_too(
     out = tmp_path / "tags.csv"
     export_csv(workspace, out, one_hot=True)
     header, first, second, _ = _read_csv(out)
-    assert header == ["path", "kind", "reviewed", "Night", "Rain", "mystery"]
-    assert first == ["a.jpg", "image", "0", "1", "1", "0"]
-    assert second == ["c.png", "image", "1", "0", "0", "1"]
+    assert header == ["path", "kind", "reviewed", "Night", "Rain", "mystery", "comments"]
+    assert first == ["a.jpg", "image", "0", "1", "1", "0", ""]
+    assert second == ["c.png", "image", "1", "0", "0", "1", ""]
+
+
+def test_comments_share_a_cell_each_after_a_line_naming_when_and_who(
+    workspace: Workspace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(taglog, "_login_name", lambda: "alex")
+    workspace.add_comment(["sub/b.mp4"], "Harsh brake")
+    workspace.add_comment(["sub/b.mp4"], "Phone in hand\nat the light")
+    first, second = workspace.annotation("sub/b.mp4").comments
+    cell = f"[{first.at} alex]\nHarsh brake\n[{second.at} alex]\nPhone in hand\nat the light"
+    out = tmp_path / "tags.csv"
+    export_csv(workspace, out)
+    assert _read_csv(out)[3] == ["sub/b.mp4", "video", "0", "", cell]
+    export_csv(workspace, out, one_hot=True)
+    assert _read_csv(out)[3][-1] == cell
+    export_json(workspace, tmp_path / "tags.json")
+    document = json.loads((tmp_path / "tags.json").read_text(encoding="utf-8"))
+    assert document["items"][2]["comments"] == [
+        {"text": "Harsh brake", "by": "alex", "at": first.at},
+        {"text": "Phone in hand\nat the light", "by": "alex", "at": second.at},
+    ]
+
+
+def test_a_comment_without_an_author_or_time_still_starts_its_own_line() -> None:
+    comments = [Comment("Harsh brake", at="2026-12-23T14:05:00.000+00:00"), Comment("Fog")]
+    assert comments_cell(comments) == "[2026-12-23T14:05:00.000+00:00]\nHarsh brake\n[]\nFog"
 
 
 def test_tag_folders_hold_a_symlink_per_tag(workspace: Workspace, tmp_path: Path) -> None:

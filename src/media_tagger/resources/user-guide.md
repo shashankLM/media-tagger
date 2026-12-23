@@ -25,12 +25,14 @@ without it.
 
 ## The window
 
-- **Left:** the file list. Each row shows a thumbnail, the file's tags and whether it is
-  [reviewed](#reviewed). {key:toggle_library} hides or shows it.
+- **Left:** the file list. Each row shows a thumbnail, the file's tags, whether it is
+  [reviewed](#reviewed) and whether it has [comments](#comments). {key:toggle_library}
+  hides or shows it.
 - **Middle:** the picture or video, with playback controls for a video.
-- **Right:** the tag panel: the folder's tags with their keys, and details of the file.
-  {key:toggle_tags} hides or shows it.
-- **Bottom:** the status bar counts the files, how many are tagged and how many reviewed.
+- **Right:** the tag panel: the folder's tags with their keys, the file's comments and
+  details of the file. {key:toggle_tags} hides or shows it.
+- **Bottom:** the status bar counts the files, how many are tagged, how many reviewed and
+  how many have comments.
 
 {key:focus_mode} shows only the media, {key:fullscreen} fills the screen, and
 {key:escape} goes back.
@@ -76,7 +78,7 @@ The tag panel lights up the current file's tags, {key:overlay} shows them over t
 and every row in the file list marks its tags.
 
 To look without changing anything, {key:lock} locks tagging: no key or click changes a
-tag until you press it again.
+tag or adds a comment until you press it again.
 
 # Reviewed
 
@@ -102,6 +104,40 @@ narrows the file list to Tagged, Untagged, Reviewed or Not reviewed files, and t
 [filter](#filtering) takes `is:reviewed` and `-is:reviewed`.
 
 The CSV and JSON [exports](#exporting) record whether each file is reviewed.
+
+# Comments
+
+A comment is a note in your own words on a file: what happens in a video, why a tag fits,
+what to look at again. A file can have any number, each kept with who wrote it and when.
+
+## Write one
+
+{key:comment}, or a click in the "Add a comment…" box under Mark reviewed, starts a
+comment, and a playing video pauses. Enter adds it to the file on screen and goes back to
+the file list; Shift+Enter starts a new line and Escape throws the text away. Adding a
+comment doesn't mark the file reviewed or move to the next one.
+
+Text left in the box isn't lost. Going to another file, clicking elsewhere in the window,
+locking it, closing it or opening a folder adds the comment to the file it was written
+for. Switching to another app or opening a menu leaves the text waiting.
+
+Comments can't be edited or deleted: once added, a comment stays, though {key:undo} takes
+back the one just added.
+
+## Several files
+
+With several files selected, the panel shows the comments of the file on screen, and
+Enter adds to that one. Ctrl+Enter adds the comment to every selected file instead, and
+so does Enter while "All N selected" under the box is ticked; the tick goes when the
+selection changes. Each file gets the comment after its own earlier ones.
+
+## Finding them
+
+Rows with comments show a speech bubble, and their tooltip shows the newest comments. The
+status bar counts commented files, the drop-down beside the filter box picks Commented or
+Not commented, and the [filter](#filtering) takes `is:commented` and `comment:brake`.
+
+The CSV and JSON [exports](#exporting) include the comments.
 
 # Moving around
 
@@ -150,10 +186,12 @@ them; a file stays in the list only if every term holds:
 | `#night` | have the tag named "night" |
 | `is:tagged` | have a tag |
 | `is:untagged`, `is:reviewed`, `is:unreviewed`, `is:image`, `is:video` | are untagged, reviewed, not reviewed, pictures or videos |
-| `-rain`, `-#night`, `-is:reviewed` | don't |
+| `is:commented`, `is:uncommented` | have a comment, or none |
+| `comment:brake` | have "brake" in one of their comments (case is ignored) |
+| `-rain`, `-#night`, `-is:reviewed`, `-comment:brake` | don't |
 
 The drop-down beside the box picks All files, Untagged, Tagged, Not reviewed, Reviewed,
-Images or Videos, on top of the terms.
+Commented, Not commented, Images or Videos, on top of the terms.
 
 The file you are on and the selected files stay in the list even when they stop
 matching, so tagging a file doesn't make it vanish.
@@ -203,13 +241,18 @@ ready for the next folder. Thumbnails always show the whole frame.
 
 - **CSV, one row per file:** the file's tags in one column.
 - **CSV, a 0/1 column per tag:** 1 where the file has the tag.
-- **JSON:** the files, their tags and the tag set.
+- **JSON:** the files, their tags and comments, and the tag set.
 - **Folders:** a folder per tag, holding links to its files. This is the class-folder
   layout that training scripts read.
 
 The CSV and JSON exports record whether each file is [reviewed](#reviewed). The folder
 export puts reviewed files with no tags in `_no tags`, and leaves out untagged files
 nobody reviewed.
+
+They also hold each file's [comments](#comments). In JSON a file's `comments` list gives
+each one's text, author (`by`) and time (`at`). The CSVs put them in a last column,
+oldest first, each under a line such as `[2026-12-23T14:05:00.000+00:00 alex]` that gives
+its time and author; a comment can run over several lines.
 
 # Two windows and view-only
 
@@ -219,7 +262,8 @@ there. A folder inside a tagged folder shares that folder's tags, so it counts a
 same folder. This works within one computer: two computers tagging the same network folder
 aren't kept apart.
 
-A view-only window still shows, filters, crops and exports; it just can't change tags.
+A view-only window still shows, filters, crops and exports; it just can't change tags or
+add comments.
 {key:lock} makes a window view-only by choice, until you press it again.
 
 ## Folders you can't write to
@@ -251,7 +295,7 @@ list ({key:shortcuts}) always show the keys bound now.
 | What | Where |
 | --- | --- |
 | A folder's tag set | `<folder>/.media-tagger/tagset.json` |
-| Its tags | `<folder>/.media-tagger/tags.jsonl` |
+| Its tags and comments | `<folder>/.media-tagger/tags.jsonl` |
 | The same, for a folder Media Tagger can't write to | `{path:workspaces}/<hash>/` |
 | Settings and crop rules | `{path:settings}` |
 | The tag set new folders get | `{path:default_tagset}` |
@@ -263,6 +307,9 @@ folder's, and the status bar says so.
 Media files are never changed. `tags.jsonl` only grows: each line is one file's state
 after a change, and the last line for a file wins. Undo adds the earlier state again, so
 the record of who tagged what, and when, is kept.
+
+Versions of Media Tagger from before comments open a folder with comments view-only, so
+they can't lose them.
 
 # Updating and resetting
 
@@ -314,6 +361,7 @@ them.
 | --- | --- |
 | {key:tag_1} to {key:tag_10}, {key:tag_11} to {key:tag_20} | Tag 1 to 20 on or off |
 | {key:review_next} / {key:toggle_reviewed} | Reviewed and next / toggle reviewed |
+| {key:comment} | Add a comment |
 | {key:copy_previous} | Copy the previous file's tags |
 | {key:clear_tags} | Clear the file's tags |
 | {key:undo} / {key:redo} | Undo / redo |

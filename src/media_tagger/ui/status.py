@@ -30,10 +30,12 @@ class StatusBar(QStatusBar):
     def say(self, message: str) -> None:
         self.showMessage(message, MESSAGE_MS)
 
-    def set_counts(self, total: int, tagged: int, reviewed: int) -> None:
-        self._counts.setText(
-            f"{plural(total, 'file')} · {tagged} tagged · {reviewed} reviewed" if total else ""
-        )
+    def set_counts(self, total: int, tagged: int, reviewed: int, commented: int) -> None:
+        """Files with comments count only once there are any."""
+        parts = [plural(total, "file"), f"{tagged} tagged", f"{reviewed} reviewed"]
+        if commented:
+            parts.append(f"{commented} commented")
+        self._counts.setText(" · ".join(parts) if total else "")
 
     def set_zoom(self, text: str) -> None:
         self._zoom.setText(text)

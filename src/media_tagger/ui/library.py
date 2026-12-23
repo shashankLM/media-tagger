@@ -15,6 +15,7 @@ import itertools
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from enum import Enum
+from html import escape
 
 from PySide6.QtCore import (
     QAbstractListModel,
@@ -45,14 +46,14 @@ from PySide6.QtWidgets import (
 
 from media_tagger.core.media import MediaItem, MediaKind
 from media_tagger.core.query import Query, parse
-from media_tagger.core.taglog import EMPTY, Annotation
+from media_tagger.core.taglog import EMPTY, Annotation, Comment
 from media_tagger.core.tagset import TagSet
 from media_tagger.core.workspace import Workspace
 from media_tagger.media.thumbnails import ThumbnailCache
 from media_tagger.theme import icons
 from media_tagger.theme.manager import ThemeManager
 from media_tagger.ui.keys import keep_keys
-from media_tagger.ui.text import plural
+from media_tagger.ui.text import byline, plural
 
 ItemRole = Qt.ItemDataRole.UserRole + 1
 AnnotationRole = Qt.ItemDataRole.UserRole + 2
@@ -62,6 +63,10 @@ _Index = QModelIndex | QPersistentModelIndex
 ROW_THUMB = 48
 #: Past this many rows entering or leaving the pinned set, one full refilter is cheaper.
 BULK_REFILTER = 500
+#: A row's tooltip shows this many of the file's comments, the newest, each cut to
+#: TOOLTIP_CHARS.
+TOOLTIP_COMMENTS = 3
+TOOLTIP_CHARS = 280
 
 
 class QuickFilter(Enum):
@@ -70,6 +75,8 @@ class QuickFilter(Enum):
     TAGGED = ("Tagged", "tagged")
     UNREVIEWED = ("Not reviewed", "unreviewed")
     REVIEWED = ("Reviewed", "reviewed")
+    COMMENTED = ("Commented", "commented")
+    UNCOMMENTED = ("Not commented", "uncommented")
     IMAGES = ("Images", "image")
     VIDEOS = ("Videos", "video")
 
@@ -118,7 +125,7 @@ class LibraryModel(QAbstractListModel):
         if role == Qt.ItemDataRole.DisplayRole:
             return item.name
         if role == Qt.ItemDataRole.ToolTipRole:
-            return item.rel
+            return _tooltip(item.rel, self.annotation_at(index.row()).comments)
         if role == ItemRole:
             return item
         if role == AnnotationRole:
@@ -261,6 +268,12 @@ class LibraryDelegate(QStyledItemDelegate):
             )
             painter.drawPixmap(right - check_size, rect.center().y() - check_size // 2, check)
             right -= check_size + pad
+        if annotation.comments:
+            bubble = icons.pixmap(
+                "comment", dim_color, check_size, painter.device().devicePixelRatioF()
+            )
+            painter.drawPixmap(right - check_size, rect.center().y() - check_size // 2, bubble)
+            right -= check_size + pad
         name_font = QFont(option.font)
         name_font.setBold(True)
         line = QFontMetrics(name_font).height()
@@ -389,7 +402,9 @@ class LibraryPanel(QWidget):
         self.filter_edit.setToolTip(
             "Words match file paths; -word excludes.\n"
             "#tag or -#tag: has or lacks a tag.\n"
-            "is:tagged, is:untagged, is:reviewed, is:unreviewed, is:image, is:video"
+            "comment:word or -comment:word: a comment has the word, or none does.\n"
+            "is:tagged, is:untagged, is:reviewed, is:unreviewed,\n"
+            "is:commented, is:uncommented, is:image, is:video"
         )
         self.filter_edit.setClearButtonEnabled(True)
         self.filter_edit.textChanged.connect(self._query_changed)
@@ -574,6 +589,27 @@ class LibraryPanel(QWidget):
         self._top.setContentsMargins(metrics.pad(8), 0, metrics.pad(8), metrics.pad(8))
         self._top.setSpacing(metrics.pad(4))
         self.view.doItemsLayout()
+
+
+def _tooltip(rel: str, comments: tuple[Comment, ...]) -> str:
+    """The file's path and its newest comments, each over who wrote it and when: rich text,
+    so a long comment wraps."""
+    if not comments:
+        return rel
+    shown = comments[-TOOLTIP_COMMENTS:]
+    parts = [_html(rel)]
+    if len(comments) > len(shown):
+        parts.append(f"<i>{plural(len(comments) - len(shown), 'earlier comment')}</i>")
+    for comment in shown:
+        text = comment.text
+        if len(text) > TOOLTIP_CHARS:
+            text = text[: TOOLTIP_CHARS - 1].rstrip() + "…"
+        parts.append(f"{_html(text)}<br><i>{_html(byline(comment.by, comment.at))}</i>")
+    return "<qt>" + "<br><br>".join(parts) + "</qt>"
+
+
+def _html(text: str) -> str:
+    return escape(text).replace("\n", "<br>")
 
 
 def _runs(rows: list[int]) -> Iterator[tuple[int, int]]:

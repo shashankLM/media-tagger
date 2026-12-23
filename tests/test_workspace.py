@@ -3,6 +3,7 @@ from __future__ import annotations
 import errno
 import json
 import os
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -90,7 +91,52 @@ def test_reviewed_is_independent_of_tags(folder: Path) -> None:
     workspace = _open(folder, _tagset())
     workspace.set_reviewed(["c.mp4"], True)
     assert workspace.annotation("c.mp4") == Annotation(frozenset(), True)
-    assert workspace.counts() == (0, 1)
+    assert workspace.counts() == (0, 1, 0)
+
+
+def test_comments_follow_the_earlier_ones_and_survive_reopening(
+    folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(taglog, "_login_name", lambda: "alex")
+    workspace = _open(folder, _tagset())
+    workspace.add_comment(["a.jpg"], "  Harsh brake\n")
+    workspace.add_comment(["a.jpg", "b.jpg"], "Phone in hand\nat the light")
+    texts = {
+        rel: [c.text for c in _open(folder).annotation(rel).comments] for rel in ("a.jpg", "b.jpg")
+    }
+    assert texts == {
+        "a.jpg": ["Harsh brake", "Phone in hand\nat the light"],
+        "b.jpg": ["Phone in hand\nat the light"],
+    }
+    first, second = workspace.annotation("a.jpg").comments
+    assert first.by == "alex"
+    assert datetime.fromisoformat(first.at) <= datetime.fromisoformat(second.at)
+    assert workspace.annotation("b.jpg").comments == (second,)
+    assert workspace.counts() == (0, 0, 2)
+
+
+def test_an_empty_comment_adds_nothing(folder: Path) -> None:
+    workspace = _open(folder, _tagset())
+    assert workspace.add_comment(["a.jpg"], " \n\t") is None
+    assert workspace.data_dir is None
+
+
+def test_undo_takes_a_comment_back_and_tag_edits_keep_comments(folder: Path) -> None:
+    workspace = _open(folder, _tagset())
+    workspace.add_comment(["a.jpg", "b.jpg"], "Harsh brake")
+    workspace.toggle_tag(["a.jpg"], "night")
+    workspace.undo()
+    assert len(workspace.annotation("a.jpg").comments) == 1
+    workspace.undo()
+    assert workspace.annotation("a.jpg") == workspace.annotation("b.jpg") == Annotation()
+    assert workspace.counts() == (0, 0, 0)
+    workspace.redo()
+    workspace.toggle_tag(["a.jpg"], "rain")
+    without_rain = workspace.tagset.copy()
+    without_rain.remove("rain")
+    workspace.update_tagset(without_rain)
+    assert [c.text for c in _open(folder).annotation("a.jpg").comments] == ["Harsh brake"]
+    assert workspace.counts() == (0, 0, 2)
 
 
 def test_undo_and_redo_append_rather_than_rewrite(folder: Path) -> None:
@@ -147,6 +193,7 @@ def test_a_read_only_workspace_refuses_every_write(folder: Path) -> None:
         lambda: reader.set_tags(["b.jpg"], frozenset({"rain"})),
         lambda: reader.clear_tags(["a.jpg"]),
         lambda: reader.set_reviewed(["a.jpg"], True),
+        lambda: reader.add_comment(["a.jpg"], "Harsh brake"),
         reader.undo,
         reader.redo,
         lambda: reader.update_tagset(TagSet("Other")),
@@ -229,7 +276,7 @@ def test_a_folder_inside_a_tagged_folder_shows_and_adds_to_its_tags(
     assert [item.rel for item in inner.items] == ["sub/d.jpg"]
     assert inner.annotation("sub/d.jpg").tags == {"night"}
     assert inner.tagset.ids() == ["night", "rain"]
-    assert inner.counts() == (1, 0)
+    assert inner.counts() == (1, 0, 0)
     inner.toggle_tag(["sub/d.jpg"], "rain")
     assert not (sub / DATA_DIR_NAME).exists()
     assert _open(folder).annotation("sub/d.jpg").tags == {"night", "rain"}
@@ -256,7 +303,7 @@ def test_tags_of_files_that_are_gone_are_kept_but_not_counted(folder: Path) -> N
     workspace.toggle_tag(["a.jpg", "b.jpg"], "night")
     (folder / "a.jpg").unlink()
     again = _open(folder)
-    assert again.counts() == (1, 0)
+    assert again.counts() == (1, 0, 0)
     assert again.tag_counts()["night"] == 1
 
 
@@ -265,18 +312,18 @@ def test_counts_follow_edits_undo_and_tag_deletion(folder: Path) -> None:
     workspace.toggle_tag(["a.jpg", "b.jpg"], "night")
     workspace.toggle_tag(["a.jpg"], "rain")
     workspace.set_reviewed(["b.jpg"], True)
-    assert workspace.counts() == (2, 1)
+    assert workspace.counts() == (2, 1, 0)
     assert workspace.tag_counts() == {"night": 2, "rain": 1}
 
     workspace.undo()
     workspace.toggle_tag(["a.jpg", "b.jpg"], "night")
-    assert workspace.counts() == (1, 0)
+    assert workspace.counts() == (1, 0, 0)
     assert workspace.tag_counts() == {"rain": 1}
 
     without_rain = workspace.tagset.copy()
     without_rain.remove("rain")
     workspace.update_tagset(without_rain)
-    assert workspace.counts() == (0, 0)
+    assert workspace.counts() == (0, 0, 0)
     assert workspace.tag_counts() == {}
 
 

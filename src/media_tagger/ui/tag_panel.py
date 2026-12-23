@@ -1,11 +1,14 @@
-"""The panel on the right: the tag set as clickable rows, quick add, review and file details.
+"""The panel on the right: the tag set as clickable rows, quick add, review, comments and
+file details.
 
 A row shows a tag's state for the files the next key press would change: checked when
-they all have it, half-filled when only some do.
+they all have it, half-filled when only some do. The comments are the on-screen file's,
+even with several selected.
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from PySide6.QtCore import QEvent, QRect, QRectF, QSize, Qt, Signal
@@ -19,6 +22,7 @@ from PySide6.QtGui import (
     QPaintEvent,
 )
 from PySide6.QtWidgets import (
+    QCheckBox,
     QFormLayout,
     QFrame,
     QHBoxLayout,
@@ -33,9 +37,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from media_tagger.core.taglog import Comment
 from media_tagger.core.tagset import DEFAULT_SET_NAME, Tag
 from media_tagger.theme import icons
 from media_tagger.theme.manager import ThemeManager
+from media_tagger.ui.comments import CommentBox, CommentList, CommentScroll
 from media_tagger.ui.keys import keep_keys
 
 REVIEWED_MEANS = (
@@ -279,6 +285,26 @@ class TagPanel(QWidget):
         self._info.setLabelAlignment(Qt.AlignmentFlag.AlignLeft)
         self._info.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
 
+        comments_title = QLabel("COMMENTS")
+        comments_title.setObjectName("PanelTitle")
+        self.comments = CommentList(theme)
+        self._comment_scroll = CommentScroll(self.comments, theme)
+        self.comment_box = CommentBox(theme)
+        self.comment_box.setPlaceholderText("Add a comment…")
+        self._selected = 0
+        self.all_selected = QCheckBox()
+        # Taking no keys, a click on it never counts as leaving the comment box.
+        self.all_selected.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.all_selected.toggled.connect(self._show_comment_keys)
+        self._comment_keys = QLabel()
+        self._comment_keys.setObjectName("Dim")
+        self._comment_keys.setWordWrap(True)
+        self._comments_body = QVBoxLayout()
+        self._comments_body.addWidget(self._comment_scroll)
+        self._comments_body.addWidget(self.comment_box)
+        self._comments_body.addWidget(self.all_selected)
+        self._comments_body.addWidget(self._comment_keys)
+
         self._body = QVBoxLayout()
         self._body.addWidget(self._targets)
         self._body.addWidget(scroll, 1)
@@ -290,11 +316,14 @@ class TagPanel(QWidget):
         self._header = header
         layout.addLayout(header)
         layout.addLayout(self._body, 1)
+        layout.addWidget(comments_title)
+        layout.addLayout(self._comments_body)
         layout.addWidget(info_title)
         self._info_box = QWidget()
         self._info_box.setLayout(self._info)
         layout.addWidget(self._info_box)
         self.set_key_hints("", "", "")
+        self.set_comments((), 0)
         theme.changed.connect(self._apply_theme)
         self._apply_theme()
 
@@ -307,6 +336,7 @@ class TagPanel(QWidget):
         self._targets.setText(f"Applies to {count} selected files" if count > 1 else "")
         self._targets.setVisible(count > 1)
         self.reviewed.setEnabled(count > 0 and self.add_edit.isEnabled())
+        self.comment_box.setEnabled(count > 0 and self.add_edit.isEnabled())
         self.reviewed.setChecked(reviewed == Qt.CheckState.Checked)
         self.reviewed.setText(
             {
@@ -338,6 +368,35 @@ class TagPanel(QWidget):
         self.add_edit.setEnabled(editable)
         self.reviewed.setEnabled(editable)
         self._edit.setEnabled(editable)
+        self.comment_box.setEnabled(editable)
+        self.comment_box.setPlaceholderText("Add a comment…" if editable else "View only")
+        self.all_selected.setEnabled(editable)
+
+    def set_comments(self, comments: Sequence[Comment], selected: int) -> None:
+        """Show the on-screen file's ``comments``. With more than one file ``selected``, the
+        checkbox offers Enter to all of them."""
+        self.comments.set_comments(comments)
+        self._comment_scroll.setVisible(bool(comments))
+        self._comment_scroll.fit()
+        self._selected = selected
+        self.all_selected.setText(f"All {selected} selected")
+        self.all_selected.setVisible(selected > 1)
+        self._comment_keys.setVisible(selected > 1)
+        self._show_comment_keys()
+
+    def comment_everywhere(self) -> bool:
+        """Whether Enter adds the comment to every selected file."""
+        return self._selected > 1 and self.all_selected.isChecked()
+
+    def focus_comment(self) -> None:
+        self.comment_box.setFocus(Qt.FocusReason.ShortcutFocusReason)
+
+    def _show_comment_keys(self) -> None:
+        self._comment_keys.setText(
+            f"Enter adds to all {self._selected} selected"
+            if self.all_selected.isChecked()
+            else f"Enter adds to this file, Ctrl+Enter to all {self._selected} selected"
+        )
 
     def set_info(self, rows: list[tuple[str, str]]) -> None:
         while self._info.rowCount():
@@ -367,6 +426,9 @@ class TagPanel(QWidget):
         self._header.setContentsMargins(0, 0, metrics.pad(6), 0)
         self._body.setContentsMargins(metrics.pad(8), 0, metrics.pad(8), metrics.pad(8))
         self._body.setSpacing(metrics.pad(6))
+        self._comments_body.setContentsMargins(metrics.pad(8), 0, metrics.pad(8), metrics.pad(8))
+        self._comments_body.setSpacing(metrics.pad(6))
+        self._comment_scroll.fit()
         self._info.setContentsMargins(metrics.pad(8), 0, metrics.pad(8), metrics.pad(10))
         self._info.setVerticalSpacing(metrics.pad(3))
         self._info.setHorizontalSpacing(metrics.pad(10))
