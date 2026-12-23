@@ -150,10 +150,12 @@ them; a file stays in the list only if every term holds:
 | `#night` | have the tag named "night" |
 | `is:tagged` | have a tag |
 | `is:untagged`, `is:reviewed`, `is:unreviewed`, `is:image`, `is:video` | are untagged, reviewed, not reviewed, pictures or videos |
-| `-rain`, `-#night`, `-is:reviewed` | don't |
+| `is:commented`, `is:uncommented` | have a comment, or none |
+| `comment:brake` | have "brake" in one of their comments (case is ignored) |
+| `-rain`, `-#night`, `-is:reviewed`, `-comment:brake` | don't |
 
 The drop-down beside the box picks All files, Untagged, Tagged, Not reviewed, Reviewed,
-Images or Videos, on top of the terms.
+Commented, Not commented, Images or Videos, on top of the terms.
 
 The file you are on and the selected files stay in the list even when they stop
 matching, so tagging a file doesn't make it vanish.
