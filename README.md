@@ -192,11 +192,16 @@ Help > User guide (F1) explains all of this in the app, with the keys you have s
   keys 1-9 and 0, then Alt+1 to Alt+0. A key turns its tag on or off for the current file,
   or for every selected file. A new folder starts with the tag set you edited last.
 - **See the tags.** The tag panel lights up the current file's tags, H shows them over the
-  media itself, and every row in the file list marks its tags and whether it is reviewed.
+  media itself, and every row in the file list marks its tags, whether it is reviewed and
+  whether it has comments.
 - **Review.** Reviewed means you're done with a file. A reviewed file with no tags was
   checked and nothing applies; one not reviewed hasn't been looked at yet, and the exports
   keep the difference. Enter marks the file reviewed and moves to the next (Down only
   moves); N jumps to the next file not yet reviewed.
+- **Comment.** Ctrl+M writes a comment on the file in the tag panel: Enter adds it,
+  Shift+Enter starts a new line, and Ctrl+Enter adds it to every selected file. Each
+  comment keeps who wrote it and when. Comments can't be edited; Ctrl+Z takes back the one
+  just added.
 - **Only look.** Ctrl+L locks tagging, so no key can change a tag.
 - **Crop.** C opens the folder's [crop rule](#crop-rules), say to show one half of
   side-by-side video, and View > Crop switches between recent rules and none. Each folder
@@ -211,11 +216,13 @@ Help > User guide (F1) explains all of this in the app, with the keys you have s
   | ------------- | --------------------------------------------------------- |
   | `rain`        | have "rain" in their path (case is ignored)               |
   | `#night`      | have the tag named "night"                                |
-  | `is:tagged`   | have a tag; also `untagged`, `reviewed`, `unreviewed`, `image`, `video` |
+  | `is:tagged`   | have a tag; also `untagged`, `reviewed`, `unreviewed`, `commented`, `uncommented`, `image`, `video` |
+  | `comment:brake` | have "brake" in one of their comments                   |
   | `-rain`, `-#night`, `-is:reviewed` | don't                                |
 
 - **Export** with Ctrl+E: CSV (a tag list per file, or a 0/1 column per tag), JSON, or a
   folder per tag holding links to its files, the class-folder layout training scripts read.
+  The CSVs and JSON carry the comments too.
 
 ## Keys
 
@@ -225,6 +232,7 @@ F1 opens the user guide and Shift+F1 lists every shortcut. The ones used most:
 | ----------------------------- | -------------------------------------- |
 | 1-9, 0, Alt+1 to Alt+0        | Tag 1 to 20 on or off                  |
 | Enter / Shift+Enter           | Reviewed and next / toggle reviewed    |
+| Ctrl+M                        | Add a comment                          |
 | `` ` ``                       | Copy the previous file's tags          |
 | Backspace, Delete             | Clear the file's tags                  |
 | Ctrl+Z / Ctrl+Shift+Z         | Undo / redo                            |
@@ -292,7 +300,7 @@ Ctrl+Shift+D switches between those.
 | What                         | Where                                                  |
 | ---------------------------- | ------------------------------------------------------ |
 | A folder's tag set           | `<folder>/.media-tagger/tagset.json`                   |
-| Its tags                     | `<folder>/.media-tagger/tags.jsonl`                    |
+| Its tags and comments        | `<folder>/.media-tagger/tags.jsonl`                    |
 | The same, for a read-only folder | `~/.local/share/media-tagger/workspaces/<hash>/`   |
 | Settings and crop rules      | `~/.config/media-tagger/settings.ini`                  |
 | The tag set new folders get  | `~/.config/media-tagger/default-tagset.json`           |
@@ -307,7 +315,8 @@ starts again as if just installed. It never removes tags.
 
 Media files are never changed. `tags.jsonl` only grows: each line is one file's state
 after a change, and the last line for a file wins. Undo appends the earlier state again,
-so the record of who tagged what, and when, is kept.
+so the record of who tagged what, and when, is kept. Versions from before comments open a
+folder with comments view-only, so they can't lose them.
 
 ## Development
 

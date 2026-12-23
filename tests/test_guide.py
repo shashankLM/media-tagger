@@ -46,6 +46,7 @@ def test_the_contents_list_a_page_per_topic(guide: UserGuide) -> None:
         "Getting started",
         "Tagging",
         "Reviewed",
+        "Comments",
         "Moving around",
         "Filtering",
         "Crop rules",
