@@ -453,7 +453,7 @@ def test_tags_survive_reopening_the_folder(qtbot: QtBot, window: MainWindow, pho
     _open(qtbot, window, photos)
     assert window.workspace is not None
     assert window.workspace.annotation("p0.png") == Annotation(frozenset({"night"}), True)
-    assert window.workspace.counts() == (1, 1)
+    assert window.workspace.counts() == (1, 1, 0)
 
 
 @pytest.fixture

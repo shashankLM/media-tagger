@@ -1359,7 +1359,7 @@ class MainWindow(QMainWindow):
             self._status.set_counts(0, 0, 0)
             self._status.set_location("")
             return
-        tagged, reviewed = workspace.counts()
+        tagged, reviewed, _commented = workspace.counts()
         self._status.set_counts(len(workspace.items), tagged, reviewed)
         root = workspace.root
         if workspace.folder != root:

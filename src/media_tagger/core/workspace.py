@@ -30,7 +30,7 @@ from pathlib import Path
 
 from media_tagger.core import paths
 from media_tagger.core.media import MediaItem
-from media_tagger.core.taglog import EMPTY, Annotation, TagLog, read
+from media_tagger.core.taglog import EMPTY, Annotation, TagLog, new_comment, read
 from media_tagger.core.tagset import TagSet
 
 DATA_DIR_NAME = ".media-tagger"
@@ -106,6 +106,7 @@ class Workspace:
         read_only: bool = False,
         folder: Path | None = None,
         newer: bool = False,
+        log_version: int = 0,
     ) -> None:
         self.root = root
         #: The folder opened: ``root``, or a folder inside it that uses its tags.
@@ -121,11 +122,11 @@ class Workspace:
         self._annotations = annotations
         self._by_rel = {item.rel: item for item in self.items}
         self._tag_counts: Counter[str] = Counter()
-        self._tagged = self._reviewed = 0
+        self._tagged = self._reviewed = self._commented = 0
         for item in self.items:
             self._count(self.annotation(item.rel), 1)
         self._data_dir = data_dir
-        self._log = TagLog(data_dir / LOG_FILE) if data_dir is not None else None
+        self._log = TagLog(data_dir / LOG_FILE, log_version) if data_dir is not None else None
         self._undo: list[Change] = []
         self._redo: list[Change] = []
 
@@ -172,6 +173,7 @@ class Workspace:
             read_only=read_only,
             folder=folder,
             newer=folded.newer,
+            log_version=folded.version,
         )
 
     @property
@@ -195,9 +197,9 @@ class Workspace:
     def annotation(self, rel: str) -> Annotation:
         return self._annotations.get(rel, EMPTY)
 
-    def counts(self) -> tuple[int, int]:
-        """(tagged, reviewed) among the files in this workspace."""
-        return self._tagged, self._reviewed
+    def counts(self) -> tuple[int, int, int]:
+        """(tagged, reviewed, commented) among the files in this workspace."""
+        return self._tagged, self._reviewed, self._commented
 
     def tag_counts(self) -> Counter[str]:
         """Files per tag among the files in this workspace; tags on no file are left out."""
@@ -222,6 +224,20 @@ class Workspace:
 
     def set_reviewed(self, rels: Iterable[str], reviewed: bool) -> Change | None:
         return self._apply({rel: replace(self.annotation(rel), reviewed=reviewed) for rel in rels})
+
+    def add_comment(self, rels: Iterable[str], text: str) -> Change | None:
+        """Add ``text`` after the comments of every file in ``rels``, as one change.
+
+        Comments are only ever added: nothing edits or removes one but undoing its change.
+        """
+        text = text.strip()
+        if not text:
+            return None
+        comment = new_comment(text)
+        current = {rel: self.annotation(rel) for rel in rels}
+        return self._apply(
+            {rel: replace(a, comments=(*a.comments, comment)) for rel, a in current.items()}
+        )
 
     @property
     def can_undo(self) -> bool:
@@ -308,6 +324,7 @@ class Workspace:
         self._tag_counts.update(dict.fromkeys(annotation.tags, sign))
         self._tagged += sign * bool(annotation.tags)
         self._reviewed += sign * annotation.reviewed
+        self._commented += sign * bool(annotation.comments)
 
     def _ensure_data_dir(self) -> Path:
         if self._data_dir is None:
