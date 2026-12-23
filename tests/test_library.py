@@ -6,9 +6,10 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QModelIndex
+from PySide6.QtCore import QModelIndex, Qt
 from pytestqt.qtbot import QtBot
 
+from media_tagger.core import taglog
 from media_tagger.core.media import collect
 from media_tagger.core.tagset import TagSet
 from media_tagger.core.workspace import Workspace
@@ -89,6 +90,25 @@ def test_comment_filters_find_files_by_their_comments(
     panel.filter_edit.setText("")
     _quick(panel, QuickFilter.UNCOMMENTED)
     assert _listed(panel) == ["p0.png", "p1.png", "p3.png", "p5.png"]
+
+
+def test_a_rows_tooltip_adds_the_files_newest_comments_as_written(
+    panel: LibraryPanel, workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(taglog, "_login_name", lambda: "alex")
+    monkeypatch.setattr(taglog, "_now", lambda: "")
+    index = panel.proxy.index(2, 0)
+    assert index.data(Qt.ItemDataRole.ToolTipRole) == "p2.png"
+    long = "x" * (library.TOOLTIP_CHARS + 1)
+    for text in ("one", "two", "<b>three</b>", "four\nlines", long):
+        workspace.add_comment(["p2.png"], text)
+    cut = "x" * (library.TOOLTIP_CHARS - 1) + "…"
+    assert index.data(Qt.ItemDataRole.ToolTipRole) == (
+        "<qt>p2.png<br><br><i>2 earlier comments</i><br><br>"
+        "&lt;b&gt;three&lt;/b&gt;<br><i>alex</i><br><br>"
+        "four<br>lines<br><i>alex</i><br><br>"
+        f"{cut}<br><i>alex</i></qt>"
+    )
 
 
 def test_a_tag_filter_follows_edits(panel: LibraryPanel, workspace: Workspace) -> None:
