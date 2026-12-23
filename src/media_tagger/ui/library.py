@@ -70,6 +70,8 @@ class QuickFilter(Enum):
     TAGGED = ("Tagged", "tagged")
     UNREVIEWED = ("Not reviewed", "unreviewed")
     REVIEWED = ("Reviewed", "reviewed")
+    COMMENTED = ("Commented", "commented")
+    UNCOMMENTED = ("Not commented", "uncommented")
     IMAGES = ("Images", "image")
     VIDEOS = ("Videos", "video")
 
@@ -389,7 +391,9 @@ class LibraryPanel(QWidget):
         self.filter_edit.setToolTip(
             "Words match file paths; -word excludes.\n"
             "#tag or -#tag: has or lacks a tag.\n"
-            "is:tagged, is:untagged, is:reviewed, is:unreviewed, is:image, is:video"
+            "comment:word or -comment:word: a comment has the word, or none does.\n"
+            "is:tagged, is:untagged, is:reviewed, is:unreviewed,\n"
+            "is:commented, is:uncommented, is:image, is:video"
         )
         self.filter_edit.setClearButtonEnabled(True)
         self.filter_edit.textChanged.connect(self._query_changed)

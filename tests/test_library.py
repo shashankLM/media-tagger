@@ -76,6 +76,21 @@ def test_a_filter_keeps_the_current_file(panel: LibraryPanel) -> None:
     assert _listed(panel) == ["p3.png"]
 
 
+def test_comment_filters_find_files_by_their_comments(
+    panel: LibraryPanel, workspace: Workspace
+) -> None:
+    workspace.add_comment(["p2.png", "p4.png"], "Harsh brake")
+    workspace.add_comment(["p4.png"], "Phone in hand")
+    panel.refresh(["p2.png", "p4.png"])
+    _quick(panel, QuickFilter.COMMENTED)
+    assert _listed(panel) == ["p2.png", "p4.png"]
+    panel.filter_edit.setText("comment:PHONE")
+    assert _listed(panel) == ["p4.png"]
+    panel.filter_edit.setText("")
+    _quick(panel, QuickFilter.UNCOMMENTED)
+    assert _listed(panel) == ["p0.png", "p1.png", "p3.png", "p5.png"]
+
+
 def test_a_tag_filter_follows_edits(panel: LibraryPanel, workspace: Workspace) -> None:
     panel.filter_edit.setText("#rain")
     panel.set_current("p0.png")
