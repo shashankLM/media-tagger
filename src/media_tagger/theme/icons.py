@@ -299,6 +299,18 @@ def _keyboard(p: QPainter, c: QColor) -> None:
     p.drawRect(QRectF(18, 36, 28, 5))
 
 
+def _comment(p: QPainter, c: QColor) -> None:
+    _pen(p, c, 4.5)
+    bubble = QPainterPath()
+    bubble.addRoundedRect(QRectF(8, 10, 48, 34), 8, 8)
+    tail = QPainterPath(QPointF(18, 40))
+    tail.lineTo(16, 55)
+    tail.lineTo(32, 42)
+    p.drawPath(bubble.united(tail))
+    p.drawLine(QPointF(19, 22), QPointF(45, 22))
+    p.drawLine(QPointF(19, 32), QPointF(37, 32))
+
+
 _DRAW: dict[str, Draw] = {
     "play": _play,
     "pause": _pause,
@@ -334,6 +346,7 @@ _DRAW: dict[str, Draw] = {
     "redo": lambda p, c: _turn(p, c, mirrored=True),
     "settings": _sliders,
     "keyboard": _keyboard,
+    "comment": _comment,
 }
 
 NAMES = frozenset(_DRAW)

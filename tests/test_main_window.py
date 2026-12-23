@@ -9,7 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QByteArray, QEvent, QProcess, Qt
+from PySide6.QtCore import QByteArray, QEvent, QPoint, QProcess, Qt
 from PySide6.QtGui import QAction, QClipboard
 from PySide6.QtWidgets import QApplication, QDialog, QLabel, QMenu, QSplitter, QToolButton
 from pytestqt.qtbot import QtBot
@@ -342,6 +342,193 @@ def test_ctrl_c_in_a_text_field_copies_its_text(
     field.selectAll()
     qtbot.keyClick(field, Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier)
     assert clipboard.text() == "dusk"
+
+
+def _comments(window: MainWindow, rel: str) -> list[str]:
+    assert window.workspace is not None
+    return [comment.text for comment in window.workspace.annotation(rel).comments]
+
+
+def _start_comment(qtbot: QtBot, window: MainWindow, text: str) -> None:
+    """Ctrl+M from the file list, then ``text``."""
+    qtbot.keyClick(window.library.view, Qt.Key.Key_M, Qt.KeyboardModifier.ControlModifier)
+    qtbot.keyClicks(window.tag_panel.comment_box, text)
+
+
+def _panel_texts(window: MainWindow) -> set[str]:
+    return {label.text() for label in window.tag_panel.findChildren(QLabel) if label.isVisible()}
+
+
+def test_ctrl_m_starts_a_comment_and_enter_adds_it_to_the_file_on_screen(
+    qtbot: QtBot, window: MainWindow, photos: Path, toasts: list[str]
+) -> None:
+    assert not window.commands["comment"].isEnabled()
+    _open(qtbot, window, photos)
+    window.commands["next"].trigger()
+    assert "6 files · 0 tagged · 0 reviewed" in _badges(window)
+    box = window.tag_panel.comment_box
+    _start_comment(qtbot, window, "Harsh brake 2")
+    assert box.hasFocus()
+    qtbot.keyClick(box, Qt.Key.Key_Return, Qt.KeyboardModifier.ShiftModifier)
+    qtbot.keyClicks(box, "at 0:12")
+    qtbot.keyClick(box, Qt.Key.Key_Return)
+    assert window.workspace is not None
+    assert _comments(window, "p1.png") == ["Harsh brake 2\nat 0:12"]
+    assert window.workspace.annotation("p1.png").tags == frozenset()
+    assert not window.workspace.annotation("p1.png").reviewed
+    assert window.current is not None and window.current.rel == "p1.png"
+    assert box.text() == "" and window.library.view.hasFocus()
+    assert toasts == ["Comment added"]
+    assert window.tag_panel.comments.text().startswith("Harsh brake 2\nat 0:12\n")
+    assert "6 files · 0 tagged · 0 reviewed · 1 commented" in _badges(window)
+
+
+def test_escape_drops_a_comment_and_undo_takes_an_added_one_back(
+    qtbot: QtBot, window: MainWindow, photos: Path
+) -> None:
+    _open(qtbot, window, photos)
+    box = window.tag_panel.comment_box
+    _start_comment(qtbot, window, "draft")
+    qtbot.keyClick(box, Qt.Key.Key_Escape)
+    assert box.text() == "" and window.library.view.hasFocus()
+    assert window.workspace is not None and window.workspace.data_dir is None
+    _start_comment(qtbot, window, "kept")
+    qtbot.keyClick(box, Qt.Key.Key_Return)
+    assert _comments(window, "p0.png") == ["kept"]
+    qtbot.keyClick(window.library.view, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+    assert _comments(window, "p0.png") == []
+    assert window.tag_panel.comments.text() == ""
+
+
+def test_with_several_selected_enter_comments_on_screen_and_ctrl_enter_on_all(
+    qtbot: QtBot, window: MainWindow, photos: Path, toasts: list[str]
+) -> None:
+    _open(qtbot, window, photos)
+    window.commands["extend_next"].trigger()
+    window.commands["extend_next"].trigger()
+    box = window.tag_panel.comment_box
+    _start_comment(qtbot, window, "on screen")
+    qtbot.keyClick(box, Qt.Key.Key_Return)
+    _start_comment(qtbot, window, "on all")
+    qtbot.keyClick(box, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier)
+    assert [_comments(window, f"p{i}.png") for i in range(3)] == [
+        ["on all"],
+        ["on all"],
+        ["on screen", "on all"],
+    ]
+    assert window.library.selected_rels() == ["p0.png", "p1.png", "p2.png"]
+    assert toasts == ["Comment added", "Comment added  ·  3 files"]
+
+
+def test_ticking_all_selected_keeps_the_comment_going_until_the_selection_changes(
+    qtbot: QtBot, window: MainWindow, photos: Path
+) -> None:
+    _open(qtbot, window, photos)
+    window.commands["extend_next"].trigger()
+    panel = window.tag_panel
+    box, tick = panel.comment_box, panel.all_selected
+    assert tick.isVisible() and tick.text() == "All 2 selected"
+    assert "Enter adds to this file, Ctrl+Enter to all 2 selected" in _panel_texts(window)
+    _start_comment(qtbot, window, "both")
+    on_the_box = QPoint(tick.height() // 2, tick.height() // 2)
+    qtbot.mouseClick(tick, Qt.MouseButton.LeftButton, pos=on_the_box)
+    assert tick.isChecked() and box.hasFocus() and box.text() == "both"
+    assert window.current is not None and window.current.rel == "p1.png"
+    assert "Enter adds to all 2 selected" in _panel_texts(window)
+    qtbot.keyClick(box, Qt.Key.Key_Return)
+    assert _comments(window, "p0.png") == _comments(window, "p1.png") == ["both"]
+    window.commands["next"].trigger()
+    assert not tick.isChecked() and not tick.isVisible()
+
+
+def test_a_comment_left_unsent_goes_to_the_file_it_was_written_for(
+    qtbot: QtBot, window: MainWindow, photos: Path, toasts: list[str]
+) -> None:
+    _open(qtbot, window, photos)
+    box = window.tag_panel.comment_box
+    _start_comment(qtbot, window, "first")
+    qtbot.keyClick(box, Qt.Key.Key_PageDown)
+    assert window.current is not None and window.current.rel == "p1.png"
+    assert _comments(window, "p0.png") == ["first"]
+    assert box.text() == "" and box.hasFocus()
+    qtbot.keyClicks(box, "second")
+    window.library.view.setFocus(Qt.FocusReason.MouseFocusReason)
+    assert _comments(window, "p1.png") == ["second"]
+    assert toasts == ["Comment added to p0.png", "Comment added"]
+
+
+def test_a_comment_saved_on_the_way_to_the_next_file_drops_it_from_not_commented(
+    qtbot: QtBot, window: MainWindow, photos: Path
+) -> None:
+    _open(qtbot, window, photos)
+    library = window.library
+    library.quick.setCurrentIndex(library.quick.findData(QuickFilter.UNCOMMENTED))
+    _start_comment(qtbot, window, "done")
+    qtbot.keyClick(window.tag_panel.comment_box, Qt.Key.Key_PageDown)
+    assert _comments(window, "p0.png") == ["done"]
+    assert window.current is not None and window.current.rel == "p1.png"
+    assert list(library.rels_from(0)) == [f"p{i}.png" for i in range(1, 6)]
+
+
+def test_a_comment_being_written_is_kept_through_a_reload_and_a_close(
+    qtbot: QtBot, window: MainWindow, theme: ThemeManager, photos: Path
+) -> None:
+    _open(qtbot, window, photos)
+    box = window.tag_panel.comment_box
+    _start_comment(qtbot, window, "before reloading")
+    with qtbot.waitSignal(window.open_finished, timeout=10_000):
+        qtbot.keyClick(box, Qt.Key.Key_F5)
+    assert _comments(window, "p0.png") == ["before reloading"]
+    _start_comment(qtbot, window, "before closing")
+    window.close()
+    again = _window(qtbot, theme)
+    _open(qtbot, again, photos)
+    assert _comments(again, "p0.png") == ["before reloading", "before closing"]
+
+
+def test_locking_keeps_the_comment_being_written_and_takes_no_more(
+    qtbot: QtBot, window: MainWindow, photos: Path
+) -> None:
+    _open(qtbot, window, photos)
+    box = window.tag_panel.comment_box
+    _start_comment(qtbot, window, "before locking")
+    qtbot.keyClick(box, Qt.Key.Key_L, Qt.KeyboardModifier.ControlModifier)
+    assert _comments(window, "p0.png") == ["before locking"]
+    assert not box.isEnabled() and box.placeholderText() == "View only"
+    assert not window.commands["comment"].isEnabled()
+
+
+def test_a_comment_that_fails_to_save_stays_in_the_box(
+    qtbot: QtBot, window: MainWindow, photos: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _open(qtbot, window, photos)
+    box = window.tag_panel.comment_box
+    _start_comment(qtbot, window, "full disk")
+    with monkeypatch.context() as patch:
+        patch.setattr(TagLog, "append", _full_disk)
+        qtbot.keyClick(box, Qt.Key.Key_Return)
+    assert box.text() == "full disk" and box.hasFocus()
+    assert window.statusBar().currentMessage() == (
+        "Couldn't save the tags: No space left on device"
+    )
+    qtbot.keyClick(box, Qt.Key.Key_Return)
+    assert _comments(window, "p0.png") == ["full disk"]
+
+
+@pytest.mark.video
+def test_starting_a_comment_pauses_the_video_until_it_is_played_again(
+    qtbot: QtBot, theme: ThemeManager, weather: TagSet, photos: Path, numbered_clip: Path
+) -> None:
+    Settings().set_behavior(replace(Behavior(), autoplay=True, loop=True))
+    shutil.copy(numbered_clip, photos / "zz-clip.mp4")
+    window = _window(qtbot, theme)
+    _open(qtbot, window, photos / "zz-clip.mp4")
+    player = window._player
+    qtbot.waitUntil(lambda: player.is_playing, timeout=10_000)
+    _start_comment(qtbot, window, "stop here")
+    assert not player.is_playing
+    qtbot.keyClick(window.tag_panel.comment_box, Qt.Key.Key_Return)
+    assert not player.is_playing
 
 
 def _badges(window: MainWindow) -> list[str]:

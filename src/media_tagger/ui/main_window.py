@@ -8,6 +8,11 @@ is no "save" and nothing to lose on quit.
 current file. The tag panel shows the state of exactly those files, and copying a path or
 name copies theirs.
 
+**Comments** go to the file on screen, or to every selected file when asked. Text left in
+the comment box is added to the files it was typed for (``_comment_on``) when the keys
+leave the box, the panel moves to other files, the window locks or closes, and before a
+folder opens, so that opening it again reads the comment back.
+
 **Opening is off the GUI thread.** Scanning a large folder and folding its tag log take
 seconds on a slow disk. Each open is a request object; a newer one cancels the older, and a
 result arriving for anything but the latest request is dropped.
@@ -176,6 +181,17 @@ def _files_suffix(count: int) -> str:
     return f"  ·  {count} files" if count > 1 else ""
 
 
+#: The files the tag panel shows: the current one and the selection.
+_Shown = tuple[str, tuple[str, ...]]
+
+
+def _targets_of(current: str, selected: Sequence[str]) -> list[str]:
+    """The files a key changes: the selected ones when more than one is, else the current."""
+    if len(selected) > 1:
+        return list(selected)
+    return [current] if current else []
+
+
 class MainWindow(QMainWindow):
     #: An open request finished, whether it succeeded or failed.
     open_finished = Signal()
@@ -193,6 +209,7 @@ class MainWindow(QMainWindow):
         self._request: _OpenRequest | None = None
         self._last_open: tuple[tuple[Path, ...], bool] | None = None
         self._current: MediaItem | None = None
+        self._comment_on: _Shown = ("", ())
         self._previous_rel = ""
         self._shown_path = ""
         self._first_frame = False
@@ -352,6 +369,7 @@ class MainWindow(QMainWindow):
             "clear_tags": self.clear_tags,
             "review_next": self.review_and_next,
             "toggle_reviewed": self.toggle_reviewed,
+            "comment": self._tags.focus_comment,
             "select_all": library.select_all,
             "preferences": self._preferences,
             "zoom_fit": self._canvas.zoom_fit,
@@ -430,6 +448,11 @@ class MainWindow(QMainWindow):
         self._tags.add_requested.connect(self.add_tag)
         self._tags.reviewed_clicked.connect(self.toggle_reviewed)
         self._tags.edit_requested.connect(self._edit_tagset)
+        box = self._tags.comment_box
+        box.submitted.connect(self._submit_comment)
+        box.cancelled.connect(self._drop_comment)
+        box.left.connect(self._save_comment_draft)
+        box.entered.connect(self._pause_for_comment)
         self._transport.seek_requested.connect(player.seek)
         self._transport.rate_requested.connect(self._set_speed)
         self._transport.volume_changed.connect(self._set_volume)
@@ -522,6 +545,7 @@ class MainWindow(QMainWindow):
         select: Path | None,
         notes: tuple[str, ...] = (),
     ) -> None:
+        self._save_comment_draft()
         if self._request is not None:
             self._request.cancelled.set()
         request = _OpenRequest(
@@ -560,6 +584,8 @@ class MainWindow(QMainWindow):
 
     def _set_workspace(self, opened: _Opened, select: Path | None) -> list[str]:
         """Show ``opened`` and return the notes about it the user should read."""
+        self._save_comment_draft()
+        self._comment_on = ("", ())
         workspace = opened.workspace
         notes = []
         self._keep_lock(opened.lock)
@@ -872,11 +898,7 @@ class MainWindow(QMainWindow):
         self._canvas.toast(f"{label}{_files_suffix(len(change.paths))}")
 
     def _targets(self) -> list[str]:
-        selected = self._library.selected_rels()
-        if len(selected) > 1:
-            return selected
-        current = self._library.current_rel()
-        return [current] if current else []
+        return _targets_of(self._library.current_rel(), self._library.selected_rels())
 
     def _tagset(self) -> TagSet:
         return self._workspace.tagset if self._workspace is not None else self._default_tagset
@@ -928,6 +950,8 @@ class MainWindow(QMainWindow):
             editor.deleteLater()
 
     def _set_locked(self, locked: bool) -> None:
+        if locked:
+            self._save_comment_draft()
         self._locked = locked
         self._apply_view_only()
         if not locked and self._read_only:
@@ -944,6 +968,62 @@ class MainWindow(QMainWindow):
         self._tags.set_editable(not view_only)
         self._update_actions()
         self._refresh_tag_panel()
+
+    # -- commenting --------------------------------------------------------------------------
+
+    def _submit_comment(self, everywhere: bool) -> None:
+        """Enter in the comment box: add the comment, to every selected file when asked or
+        ticked, and hand the keys back to the list. Unsaved, it keeps the text and the keys."""
+        box = self._tags.comment_box
+        if box.text().strip():
+            everywhere = everywhere or self._tags.comment_everywhere()
+            if not self._save_comment(self._comment_on, everywhere):
+                return
+        box.clear()
+        self._library.view_focus()
+
+    def _drop_comment(self) -> None:
+        self._tags.comment_box.clear()
+        self._library.view_focus()
+
+    def _save_comment_draft(self) -> None:
+        self._save_comment(self._comment_on, self._tags.comment_everywhere())
+
+    def _move_comment_on(self, shown: _Shown) -> None:
+        """The panel shows other files: what the box holds goes to the ones it was typed for,
+        and a new selection unticks "All N selected"."""
+        typed_for, self._comment_on = self._comment_on, shown
+        self._save_comment(typed_for, self._tags.comment_everywhere())
+        if shown[1] != typed_for[1]:
+            self._tags.all_selected.setChecked(False)
+
+    def _save_comment(self, on: _Shown, everywhere: bool) -> bool:
+        """Add the box's text to the file ``on`` showed, or to every selected one, and empty
+        the box; whether it was saved."""
+        box = self._tags.comment_box
+        text = box.text()
+        current, selected = on
+        rels = _targets_of(current, selected if everywhere else ())
+        if not text.strip() or not rels:
+            return False
+        if self._edit(lambda workspace: workspace.add_comment(rels, text)) is None:
+            return False
+        box.clear()
+        self._canvas.toast(self._comment_added(rels))
+        return True
+
+    def _comment_added(self, rels: Sequence[str]) -> str:
+        """The toast for a comment added to ``rels``, naming the file once it is off screen."""
+        workspace = self._workspace
+        if len(rels) == 1 and rels[0] != self._library.current_rel() and workspace is not None:
+            item = workspace.item(rels[0])
+            if item is not None:
+                return f"Comment added to {item.name}"
+        return f"Comment added{_files_suffix(len(rels))}"
+
+    def _pause_for_comment(self) -> None:
+        if self._is_video() and self._player.is_playing:
+            self._player.pause()
 
     # -- playback ----------------------------------------------------------------------------
 
@@ -1298,7 +1378,12 @@ class MainWindow(QMainWindow):
         self._refresh_overlay()
 
     def _refresh_tag_panel(self) -> None:
-        workspace, tagset, targets = self._workspace, self._tagset(), self._targets()
+        shown = (self._library.current_rel(), tuple(self._library.selected_rels()))
+        if shown != self._comment_on:
+            self._move_comment_on(shown)
+        current, selected = shown
+        workspace, tagset = self._workspace, self._tagset()
+        targets = _targets_of(current, selected)
         annotations = [workspace.annotation(rel) for rel in targets] if workspace else []
         counts = self._tag_counts()
         rows = [
@@ -1313,6 +1398,8 @@ class MainWindow(QMainWindow):
         self._tags.set_tags(rows, tagset.name)
         reviewed = _state(sum(a.reviewed for a in annotations), len(annotations))
         self._tags.set_targets(len(targets), reviewed)
+        comments = workspace.annotation(current).comments if workspace and current else ()
+        self._tags.set_comments(comments, len(selected))
 
     def _refresh_overlay(self) -> None:
         workspace, item = self._workspace, self._current
@@ -1356,11 +1443,10 @@ class MainWindow(QMainWindow):
     def _refresh_counts(self) -> None:
         workspace = self._workspace
         if workspace is None:
-            self._status.set_counts(0, 0, 0)
+            self._status.set_counts(0, 0, 0, 0)
             self._status.set_location("")
             return
-        tagged, reviewed, _commented = workspace.counts()
-        self._status.set_counts(len(workspace.items), tagged, reviewed)
+        self._status.set_counts(len(workspace.items), *workspace.counts())
         root = workspace.root
         if workspace.folder != root:
             location = f"Using the tags of {root.name or root}"
@@ -1414,6 +1500,7 @@ class MainWindow(QMainWindow):
             self.open_paths(paths)
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        self._save_comment_draft()
         self._settings.set_window_state("geometry", self.saveGeometry())
         self._settings.set_window_state("splitter", self._splitter.saveState())
         self._settings.sync()

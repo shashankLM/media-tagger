@@ -73,6 +73,7 @@ MENUS: tuple[tuple[str, tuple[Entry, ...]], ...] = (
             SEPARATOR,
             Spec("review_next", "Mark reviewed and go to next", ("Return", "Enter"), icon="check"),
             Spec("toggle_reviewed", "Toggle reviewed", ("Shift+Return", "Shift+Enter")),
+            Spec("comment", "Add a comment…", ("Ctrl+M",), icon="comment"),
             SEPARATOR,
             Spec("select_all", "Select all files", ("Ctrl+A",)),
             SEPARATOR,
@@ -179,7 +180,7 @@ HIDDEN = (Spec("escape", "Leave focus mode, full screen or the selection", ("Esc
 EDITING = frozenset(
     {
         "undo", "redo", "copy_previous", "clear_tags", "review_next", "toggle_reviewed",
-        "new_tag", *(spec.id for spec in _TAG_SPECS),
+        "comment", "new_tag", *(spec.id for spec in _TAG_SPECS),
     }
 )  # fmt: skip
 
